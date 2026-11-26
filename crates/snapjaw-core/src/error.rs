@@ -25,6 +25,12 @@ pub enum Error {
     HistoryTooNew(i32),
     #[error("history move failed: {0}")]
     Relocate(&'static str),
+    /// The engine cannot run here; the text tells the user what to do.
+    #[error("{0}")]
+    OcrUnavailable(&'static str),
+    /// Engine failure. Never carries recognised text.
+    #[error("text recognition failed: {0}")]
+    Ocr(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
