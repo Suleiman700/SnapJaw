@@ -3,8 +3,9 @@ import { common } from './common.en';
 import { editor } from './editor.en';
 import { preview } from './preview.en';
 import { settings } from './settings.en';
+import { welcome } from './welcome.en';
 
-const en = { ...common, ...editor, ...preview, ...settings } as const;
+const en = { ...common, ...editor, ...preview, ...settings, ...welcome } as const;
 
 export type StringKey = keyof typeof en;
 export type Params = Record<string, string | number>;

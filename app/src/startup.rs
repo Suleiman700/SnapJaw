@@ -10,7 +10,6 @@ use snapjaw_core::history::{HistoryStore, PurgePolicy};
 use snapjaw_core::settings::{Settings, SettingsStore};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_autostart::ManagerExt;
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
 /// Load settings; user-facing notices for anything unusual.
 pub fn load_settings(store: &SettingsStore) -> (Settings, Vec<&'static str>) {
@@ -79,39 +78,11 @@ pub fn apply_autostart(app: &AppHandle, enabled: bool) {
     }
 }
 
-/// First run: ask for the save folder. Skipping leaves `save_folder = None`, so each
-/// save asks (spec §3). Either way settings are written, so this runs once.
+/// First run: the welcome window asks for the save folder (skippable) and shows
+/// permissions; settings are written when it closes, so this runs once. Skipping
+/// leaves `save_folder = None`, so each save asks (spec §3).
 pub fn first_run(app: &AppHandle) {
-    let choose = app
-        .dialog()
-        .message(
-            "Where should SnapJaw save your screenshots?\n\n\
-             You can skip this. SnapJaw will then ask each time it saves, and you can \
-             pick a folder later in Settings.",
-        )
-        .title("Welcome to SnapJaw")
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            "Choose Folder…".into(),
-            "Skip".into(),
-        ))
-        .blocking_show();
-    let folder = if choose {
-        app.dialog()
-            .file()
-            .set_title("Folder for saved screenshots")
-            .blocking_pick_folder()
-            .and_then(|p| p.into_path().ok())
-    } else {
-        None
-    };
-    let state = app.state::<AppState>();
-    let mut settings = lock(&state.settings);
-    if folder.is_some() {
-        settings.output.save_folder = folder;
-    }
-    if let Err(e) = state.store.save(&settings) {
-        tracing::warn!(error = %e, "settings could not be saved");
-    }
+    crate::welcome::open_window(app);
 }
 /// Apply what changed between `old` and `new` (called after `save_settings`).
 pub fn apply_changes(app: &AppHandle, old: &Settings, new: &Settings) {

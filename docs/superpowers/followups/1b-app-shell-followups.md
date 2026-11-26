@@ -22,3 +22,10 @@
 - **Multi-capture:** an area can only be removed (click) on the monitor where it was drawn.
 - **Windows help text:** `snapjaw --help` prints nothing in Windows release builds (the GUI subsystem has no console).
 - **Overlay frames:** copied once per monitor per capture (raw RGBA over `snapjaw://`). Revisit if the 150 ms target is missed.
+
+## Resolved in 1c (2026-11-26)
+- Editor and preview registered in `AfterCaptureHandlers`; "Open editor" and "Copy + preview" no longer fall back to Instant.
+- Settings window: hotkey rows from `hotkey_status`, live conflicts from `find_conflicts`, saving via `save_settings`.
+- History location: "Move existing history" (copy, verify, remove) / "Start fresh here".
+- First run: the native dialogs are replaced by a welcome window (folder, permissions, hotkeys).
+- Deferred: the History window and its tray items / `OpenHistory` hotkey (hidden behind `HISTORY_WINDOW_READY`; see 1c-ui-followups.md). `OpenLast` and "Settings…" are available.

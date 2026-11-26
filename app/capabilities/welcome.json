@@ -1,0 +1,15 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "welcome",
+  "description": "First-run window: choose the save folder, see permissions, finish.",
+  "windows": ["welcome"],
+  "permissions": [
+    "core:event:default",
+    "allow-get-settings",
+    "allow-pick-folder",
+    "allow-permissions-status",
+    "allow-open-permission-settings",
+    "allow-welcome-finish",
+    "allow-open-settings"
+  ]
+}

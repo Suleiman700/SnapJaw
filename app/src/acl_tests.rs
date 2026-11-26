@@ -10,6 +10,7 @@ const CAPABILITIES: &[(&str, &str)] = &[
     ("preview", include_str!("../capabilities/preview.json")),
     ("history", include_str!("../capabilities/history.json")),
     ("settings", include_str!("../capabilities/settings.json")),
+    ("welcome", include_str!("../capabilities/welcome.json")),
 ];
 
 fn granted_commands(json: &str) -> Vec<String> {

@@ -44,4 +44,6 @@ pub const COMMANDS: &[&str] = &[
     "permissions_status",
     "open_permission_settings",
     "open_history",
+    "welcome_finish",
+    "open_settings",
 ];

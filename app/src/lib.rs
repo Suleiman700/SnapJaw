@@ -31,6 +31,7 @@ pub mod shortcuts;
 pub mod startup;
 pub mod state;
 pub mod tray;
+pub mod welcome;
 pub mod windows;
 pub mod work;
 
@@ -113,6 +114,8 @@ pub fn run() {
             settings_view::permissions_status,
             settings_view::open_permission_settings,
             settings_view::open_history,
+            welcome::welcome_finish,
+            welcome::open_settings,
             clip::copy_png,
             clip::copy_text,
             ocr::ocr_status,
