@@ -100,8 +100,8 @@ snapjaw/
 - **History storage:**
   - Location is separately choosable in Settings → History (owner decision 2026-11-26). Default (`location = None`) is the OS app-data directory.
   - When the location changes, SnapJaw asks "Move existing history" or "Start fresh here". A move copies everything first and removes the old copy only after the copy is verified.
-  - For a user-chosen location, SnapJaw creates and uses a `SnapJaw History` subfolder inside it and restricts only that subfolder. It never changes permissions on the folder the user picked.
-  - Images: `<history root>/<yyyy>/<mm>/<id>.png`.
+  - Any folder can be picked, and history is stored directly in it. SnapJaw never changes permissions on a folder the user picked. It restricts only the default app-data root it creates itself, plus the month folders it creates.
+  - Images: `<history root>/<MM-YYYY>/<name>.png`, e.g. `11-2026/chrome_261126143005_482913.png` (owner decision 2026-11-26). See the filename pattern under Output settings.
   - Index: `history.db` (SQLite with FTS5 over `ocr_text` and `notes`).
   - The directory is created with user-only permissions (0700 on Unix; on Windows it inherits the per-user AppData ACL).
 - **Settings:** `settings.json` with a `version` field and forward migrations.
@@ -157,7 +157,16 @@ snapjaw/
    - Conflict and "in use by another app" flags, plus reset to defaults.
 4. **Output:**
    - Default after-capture action, copy to clipboard toggle.
-   - Save folder (folder picker; empty = ask on every save), filename pattern (tokens `{date}`, `{time}`, `{mode}`, `{n}`; default `SnapJaw {date} {time}`).
+   - Save folder (folder picker; empty = ask on every save), filename pattern.
+     - The pattern is free text with placeholders (owner decision 2026-11-26).
+     - Tokens:
+       - `{app}`, `{stamp}` (ddmmyyhhmmss), `{rand}` (6 random digits)
+       - `{day}`, `{month}`, `{year}`, `{hour}`, `{minute}`, `{second}`
+       - `{date}` (YYYY-MM-DD), `{time}` (HH.MM.SS), `{mode}`, `{n}`
+     - Unknown `{...}` stays as literal text.
+     - Default `{app}_{stamp}_{rand}`, e.g. `chrome_261126143005_482913.png` (owner decision 2026-11-26).
+     - `{app}` is the captured window's app for window captures, otherwise the frontmost app when the capture started. It is lowercased, with `.exe`/`.app` stripped and other characters replaced by `-`. If unknown, it is `screen`.
+     - History files use the same name: `<history root>/<MM-YYYY>/<name>.png` and `<name>.thumb.png`.
    - Format PNG or JPG plus quality.
 5. **History:** enable/disable, location (folder picker; default = private app-data folder), auto-delete after N days (default 30), max size in MB (default 2048). Starred items are never auto-deleted. "Clear all" requires confirmation; the confirm dialog has an "also delete starred" checkbox (off by default).
 6. **Permissions (macOS):** Screen Recording and Accessibility status, with buttons that open System Settings.
