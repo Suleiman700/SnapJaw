@@ -2,6 +2,9 @@ import { defineConfig } from 'vitest/config';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { fileURLToPath } from 'node:url';
 
+// One HTML page per window. Each window task appends its page.
+const pages = ['overlay'];
+
 // Tauri serves `ui/dist` in release builds and this dev server in `tauri dev`.
 export default defineConfig({
   root: 'ui',
@@ -13,7 +16,7 @@ export default defineConfig({
     emptyOutDir: true,
     target: 'es2022',
     rollupOptions: {
-      input: { overlay: fileURLToPath(new URL('./ui/overlay.html', import.meta.url)) },
+      input: Object.fromEntries(pages.map((p) => [p, fileURLToPath(new URL(`./ui/${p}.html`, import.meta.url))])),
     },
   },
   test: {
