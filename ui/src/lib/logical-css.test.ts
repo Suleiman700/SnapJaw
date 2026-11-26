@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 // RTL-ready layout (spec §4): window styles use logical properties only.
 const SRC = fileURLToPath(new URL('..', import.meta.url));
-const CHECKED = ['lib', 'editor', 'history', 'settings', 'preview', 'welcome'];
+const CHECKED = ['lib', 'editor', 'history', 'settings', 'preview', 'welcome', 'scroll'];
 const PHYSICAL =
   /(?:margin|padding|border)-(?:left|right)\b|(?:^|[\s;{"'])(?:left|right)\s*:|text-align\s*:\s*(?:left|right)|float\s*:\s*(?:left|right)/m;
 

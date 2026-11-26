@@ -7,6 +7,7 @@
   import {
     ACTION_MODE,
     flagsFor,
+    freezeApplies,
     freezeToOverride,
     isCaptureAction,
     overrideToFreeze,
@@ -90,7 +91,7 @@
             {:else}—{/if}
           </td>
           <td>
-            {#if capture}
+            {#if freezeApplies(binding.action)}
               <select
                 value={freezeToOverride(binding.freeze)}
                 aria-label={t('settings.hotkeys.freeze')}
@@ -100,6 +101,8 @@
                 <option value="on">{t('settings.hotkeys.freezeOn')}</option>
                 <option value="off">{t('settings.hotkeys.freezeOff')}</option>
               </select>
+            {:else if capture}
+              <span class="muted">{t('settings.hotkeys.freezeLive')}</span>
             {:else}—{/if}
           </td>
           <td>

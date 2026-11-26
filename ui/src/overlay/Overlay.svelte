@@ -14,6 +14,7 @@
     shareAreas,
     type SharedAreas,
   } from './api';
+  import { t } from '../lib/i18n';
   import type { OverlayInit, Rect, Selection } from './types';
 
   const LOUPE_CSS = 120;
@@ -117,6 +118,11 @@
       ctx.strokeRect(c.x + 1, c.y + 1, Math.max(0, c.width - 2), Math.max(0, c.height - 2));
     }
     const last = rects.at(-1);
+    if (init.scrolling && !last) {
+      ctx.font = '12px system-ui, sans-serif';
+      const hint = t('scroll.overlayHint');
+      drawLabel(ctx, hint, Math.max(0, (w - ctx.measureText(hint).width - 12) / 2), 24);
+    }
     if (init.mode === 'region' && last) {
       const c = desktopRectToCss(frame, last);
       const scale = init.imageWidth / init.bounds.width;

@@ -27,6 +27,8 @@ export interface OverlayInit {
   monitors: IdRect[];
   multi: boolean;
   magnifierZoom: number;
+  /** Scrolling capture: one live area, with a hint until the drag starts. */
+  scrolling: boolean;
 }
 
 export type Selection =

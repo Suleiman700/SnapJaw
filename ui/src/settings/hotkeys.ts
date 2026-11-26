@@ -170,6 +170,9 @@ const NOT_CAPTURE: HotkeyAction[] = ['pin_last', 'open_last', 'open_history'];
 /** Delay, freeze and after-capture apply only to capture actions. */
 export const isCaptureAction = (action: HotkeyAction): boolean => !NOT_CAPTURE.includes(action);
 
+/** Scrolling capture always uses the live screen, so its freeze setting is fixed. */
+export const freezeApplies = (action: HotkeyAction): boolean => isCaptureAction(action) && action !== 'scrolling_capture';
+
 export type Override = 'default' | 'on' | 'off';
 
 export const freezeToOverride = (freeze: boolean | null): Override => (freeze === null ? 'default' : freeze ? 'on' : 'off');

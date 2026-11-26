@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { displayAccel, flagsFor, freezeToOverride, isCaptureAction, keyName, overrideToFreeze, recordKey, type KeyEventLike } from './hotkeys';
+import { displayAccel, flagsFor, freezeApplies, freezeToOverride, isCaptureAction, keyName, overrideToFreeze, recordKey, type KeyEventLike } from './hotkeys';
 
 const press = (code: string, mods: Partial<KeyEventLike> = {}): KeyEventLike => ({
   key: '',
@@ -63,5 +63,14 @@ describe('row flags and overrides', () => {
     expect(['default', 'on', 'off'].map((o) => overrideToFreeze(o as 'default' | 'on' | 'off'))).toEqual([null, true, false]);
     expect(isCaptureAction('capture_window')).toBe(true);
     expect(isCaptureAction('open_history')).toBe(false);
+  });
+});
+
+describe('freeze column', () => {
+  it('is fixed for scrolling capture and absent for non-captures', () => {
+    expect(freezeApplies('capture_region')).toBe(true);
+    expect(freezeApplies('scrolling_capture')).toBe(false);
+    expect(freezeApplies('open_history')).toBe(false);
+    expect(isCaptureAction('scrolling_capture')).toBe(true);
   });
 });
