@@ -11,6 +11,8 @@ pub const DEFAULT_PATTERN: &str = "{app}_{stamp}_{rand}";
 const FALLBACK: &str = "SnapJaw";
 const ILLEGAL: &str = "/\\:*?\"<>|";
 const APP_SLUG_MAX: usize = 40;
+/// Maximum stem length in bytes (leaves room for extensions and `(N)` suffixes).
+pub(crate) const MAX_STEM_BYTES: usize = 200;
 
 /// Values available to filename pattern tokens.
 pub struct NameContext<'a> {
@@ -54,11 +56,36 @@ pub fn expand_pattern(pattern: &str, ctx: &NameContext<'_>) -> String {
         })
         .collect();
     let trimmed = cleaned.trim().trim_end_matches(['.', ' ']);
-    if trimmed.is_empty() {
+    let capped = trim_to_bytes(trimmed, MAX_STEM_BYTES).trim_end_matches(['.', ' ']);
+    if capped.is_empty() {
         FALLBACK.to_string()
+    } else if capped.starts_with('.') || is_windows_reserved(capped) {
+        format!("_{capped}")
     } else {
-        trimmed.to_string()
+        capped.to_string()
     }
+}
+
+/// Longest prefix of `s` that is at most `max` bytes, cut on a char boundary.
+fn trim_to_bytes(s: &str, max: usize) -> &str {
+    let mut end = s.len().min(max);
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+/// True when the part before the first `.` is a Windows reserved device name
+/// (`CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`), case-insensitively.
+pub(crate) fn is_windows_reserved(name: &str) -> bool {
+    let base = name.split('.').next().unwrap_or("").trim_end();
+    let upper = base.to_ascii_uppercase();
+    matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ["COM", "LPT"].iter().any(|p| {
+            upper
+                .strip_prefix(p)
+                .is_some_and(|d| matches!(d.as_bytes(), [b'1'..=b'9']))
+        })
 }
 
 /// Lowercase ASCII slug of an app/process name: one trailing `.exe`/`.app` removed,
@@ -201,6 +228,34 @@ mod tests {
     fn blank_result_falls_back() {
         assert_eq!(expand("  .. "), "SnapJaw");
         assert_eq!(expand("shot. "), "shot");
+    }
+
+    #[test]
+    fn long_multibyte_pattern_is_capped_on_char_boundary() {
+        let out = expand(&"é€".repeat(100));
+        assert!(out.len() <= 200, "{}", out.len());
+        assert!(!out.is_empty());
+        assert!(out.chars().all(|c| c == 'é' || c == '€'));
+    }
+
+    #[test]
+    fn windows_reserved_names_get_prefix() {
+        assert_eq!(expand("nul"), "_nul");
+        assert_eq!(expand("COM3"), "_COM3");
+        assert_eq!(expand("Con.backup"), "_Con.backup");
+        assert_eq!(expand("lpt9"), "_lpt9");
+        assert_eq!(expand("COM0"), "COM0");
+        assert_eq!(expand("console"), "console");
+    }
+
+    #[test]
+    fn leading_dot_gets_prefix() {
+        assert_eq!(expand(".hidden"), "_.hidden");
+    }
+
+    #[test]
+    fn control_characters_are_replaced() {
+        assert_eq!(expand("a\u{7}b\u{1f}c"), "a-b-c");
     }
 
     #[test]

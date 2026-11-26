@@ -5,7 +5,8 @@ use image::RgbaImage;
 #[derive(Debug, Clone)]
 pub struct MonitorFrame {
     pub monitor_id: u32,
-    /// Monitor bounds in desktop coordinates.
+    /// Monitor bounds in desktop coordinates (points on macOS, physical pixels on
+    /// Windows/X11; see `capture::XcapSource`).
     pub bounds: Rect,
     /// Full-resolution pixels; larger than `bounds` on HiDPI screens.
     pub image: RgbaImage,
@@ -13,7 +14,11 @@ pub struct MonitorFrame {
 
 impl MonitorFrame {
     /// Image pixels per desktop unit (2.0 on a typical Retina display).
+    /// Returns 1.0 for a zero-width monitor.
     pub fn scale(&self) -> f64 {
+        if self.bounds.width == 0 {
+            return 1.0;
+        }
         f64::from(self.image.width()) / f64::from(self.bounds.width)
     }
 }
@@ -60,6 +65,11 @@ mod tests {
     #[test]
     fn scale_is_pixels_per_desktop_unit() {
         assert_eq!(frame(1, Rect::new(0, 0, 100, 50), 200, 100).scale(), 2.0);
+    }
+
+    #[test]
+    fn scale_of_zero_width_monitor_is_one() {
+        assert_eq!(frame(1, Rect::new(0, 0, 0, 50), 200, 100).scale(), 1.0);
     }
 
     #[test]

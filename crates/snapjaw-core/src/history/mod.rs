@@ -130,7 +130,9 @@ impl HistoryStore {
             fs::create_dir_all(parent)?;
         }
         create_owned_dir(root)?;
-        let conn = Connection::open(root.join("history.db"))?;
+        let db_path = root.join("history.db");
+        let conn = Connection::open(&db_path)?;
+        restrict_file_to_user(&db_path)?;
         conn.execute_batch(SCHEMA)?;
         Ok(Self {
             conn,
@@ -302,16 +304,22 @@ impl HistoryStore {
 /// Creates `dir` (its parent must exist). Only a folder created here is restricted to the
 /// user; one that already exists keeps its permissions.
 fn create_owned_dir(dir: &Path) -> Result<()> {
-    match fs::create_dir(dir) {
-        Ok(()) => restrict_to_user(dir),
+    match create_user_only_dir(dir) {
+        Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
         Err(e) => Err(e.into()),
     }
 }
 
-/// A stem must be a single plain file name component.
+/// A stem must be a single plain file name component that every OS accepts.
 fn stem_is_safe(stem: &str) -> bool {
-    !stem.is_empty() && stem != "." && stem != ".." && !stem.contains(['/', '\\'])
+    !stem.is_empty()
+        && stem != "."
+        && stem != ".."
+        && stem.len() <= crate::filename::MAX_STEM_BYTES
+        && !stem.contains(['/', '\\', ':'])
+        && !stem.chars().any(char::is_control)
+        && !crate::filename::is_windows_reserved(stem)
 }
 
 /// First `<stem>[ (N)].png` / `.thumb.png` pair where neither file exists yet.
@@ -389,7 +397,8 @@ fn record_from_row(root: &Path, row: &rusqlite::Row<'_>) -> rusqlite::Result<Cap
         notes: row.get(8)?,
         ocr_text: row.get(9)?,
         starred: row.get::<_, i64>(10)? != 0,
-        size_bytes: row.get::<_, i64>(11)? as u64,
+        size_bytes: u64::try_from(row.get::<_, i64>(11)?)
+            .map_err(|_| conversion_error(11, "negative size"))?,
         app: row.get(12)?,
     })
 }
@@ -416,16 +425,29 @@ fn remove_quietly(path: &Path) {
     }
 }
 
+/// Creates the directory with mode 0o700 from the start (no world-readable window).
 #[cfg(unix)]
-fn restrict_to_user(dir: &Path) -> Result<()> {
+fn create_user_only_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new().mode(0o700).create(dir)
+}
+
+#[cfg(not(unix))]
+fn create_user_only_dir(dir: &Path) -> std::io::Result<()> {
+    // Windows: the per-user AppData directory's ACL already limits access.
+    fs::create_dir(dir)
+}
+
+/// `history.db` is created by SnapJaw, so it is always user-only (the folder is not touched).
+#[cfg(unix)]
+fn restrict_file_to_user(path: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
     Ok(())
 }
 
 #[cfg(not(unix))]
-fn restrict_to_user(_dir: &Path) -> Result<()> {
-    // Windows: the per-user AppData directory's ACL already limits access.
+fn restrict_file_to_user(_path: &Path) -> Result<()> {
     Ok(())
 }
 
@@ -511,7 +533,19 @@ pub(crate) mod tests {
     #[test]
     fn unsafe_stems_fall_back_to_id() {
         let (_d, mut s) = store();
-        for stem in ["../evil", "a\\b", "", ".", ".."] {
+        let long = "x".repeat(201);
+        for stem in [
+            "../evil",
+            "a\\b",
+            "",
+            ".",
+            "..",
+            "a:b",
+            "a\u{7}b",
+            "nul",
+            "Com1.x",
+            long.as_str(),
+        ] {
             let r = insert_stem(&mut s, stem);
             assert!(r.image_path.ends_with(format!("11-2026/{}.png", r.id)));
             assert!(
@@ -542,6 +576,30 @@ pub(crate) mod tests {
         let (_d, s) = store();
         let mode = std::fs::metadata(s.root()).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700);
+    }
+
+    #[test]
+    fn negative_size_row_is_rejected() {
+        let (_d, mut s) = store();
+        let r = add(&mut s, T, CaptureMode::Region);
+        s.conn
+            .execute("UPDATE captures SET size_bytes = -1 WHERE id = ?1", [r.id])
+            .unwrap();
+        assert!(s.get(r.id).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn history_db_is_user_only_and_picked_root_untouched() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("picked");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _s = HistoryStore::open(&root).unwrap();
+        let mode_of = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode_of(&root.join("history.db")), 0o600);
+        assert_eq!(mode_of(&root), 0o755);
     }
 
     #[cfg(unix)]

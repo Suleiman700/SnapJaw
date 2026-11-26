@@ -10,7 +10,8 @@ pub struct WindowInfo {
     pub pid: u32,
     pub app_name: String,
     pub title: String,
-    /// Desktop coordinates.
+    /// Desktop coordinates, in the units `XcapSource` reports: logical points on macOS,
+    /// physical pixels on Windows (DPI-aware) and X11.
     pub bounds: Rect,
     /// Higher = closer to the front.
     pub z: i32,
@@ -45,6 +46,10 @@ pub fn window_at(windows: &[WindowInfo], x: i32, y: i32) -> Option<&WindowInfo> 
 }
 
 /// Real OS capture through the `xcap` crate.
+///
+/// Monitor and window bounds are reported in the units xcap uses: logical points on
+/// macOS, physical pixels on Windows (DPI-aware) and X11. Only macOS is verified; no
+/// conversion is applied, so callers must map overlay coordinates into these units.
 pub struct XcapSource;
 
 fn cap_err(e: xcap::XCapError) -> Error {

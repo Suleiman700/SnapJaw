@@ -1,6 +1,11 @@
 use serde::{Deserialize, Serialize};
 
-/// Axis-aligned rectangle in desktop coordinates (see the plan's coordinate model).
+/// Axis-aligned rectangle in desktop coordinates.
+///
+/// Desktop coordinates are whatever `capture::XcapSource` reports: logical points on
+/// macOS, physical pixels on Windows (DPI-aware) and X11. No conversion is done here;
+/// callers (e.g. the overlay in plan 1b) must map their own coordinates (Tauri) into
+/// these units.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rect {
     pub x: i32,

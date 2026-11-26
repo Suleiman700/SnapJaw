@@ -249,7 +249,13 @@ impl SettingsStore {
                 })
             }
             Err(err) => {
-                tracing::warn!(%err, "settings file is corrupt; backing it up and using defaults");
+                // Never log `%err`: its text can echo file content.
+                tracing::warn!(
+                    line = err.line(),
+                    column = err.column(),
+                    category = %format!("{:?}", err.classify()),
+                    "settings file is corrupt; backing it up and using defaults"
+                );
                 fs::rename(&self.path, self.backup_path())?;
                 Ok(Loaded {
                     settings: Settings::default(),

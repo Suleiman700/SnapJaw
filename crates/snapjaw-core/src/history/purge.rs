@@ -28,7 +28,7 @@ pub struct PurgeReport {
 impl PurgeReport {
     fn add(&mut self, freed: u64) {
         self.deleted += 1;
-        self.freed_bytes += freed;
+        self.freed_bytes = self.freed_bytes.saturating_add(freed);
     }
 }
 
@@ -64,7 +64,7 @@ impl HistoryStore {
                     let Some(freed) = self.delete_or_skip(id)? else {
                         continue;
                     };
-                    total -= freed;
+                    total = total.saturating_sub(freed);
                     report.add(freed);
                 }
             }
