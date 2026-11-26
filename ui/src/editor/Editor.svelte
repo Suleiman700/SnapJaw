@@ -1,0 +1,626 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import ConfirmDialog from '../lib/ConfirmDialog.svelte';
+  import { t } from '../lib/i18n';
+  import { loadRgba } from '../lib/images';
+  import * as api from './api';
+  import { flattenPng } from './flatten';
+  import { hitTest } from './model/hittest';
+  import { commandFor, type Command } from './model/keymap';
+  import {
+    addShape,
+    applyStyle,
+    emptyDoc,
+    findShape,
+    isEmpty,
+    nextId,
+    parseDoc,
+    removeShape,
+    replaceShape,
+    serialize,
+    setCrop,
+  } from './model/shapes';
+  import { FONT_FAMILY, HIGHLIGHTER_FACTOR, defaultStyle, fontFor, layoutText, toHex } from './model/style';
+  import { IDLE, begin, drag, end, preview, type Gesture } from './model/tools';
+  import type { Doc, Point, Shape, Style, Tool } from './model/types';
+  import { canRedo, canUndo, commit, redo, start, undo, type History } from './model/undo';
+  import { centered, fit, panBy, toImage, toScreen, zoomAt, type View } from './model/viewport';
+  import { drawAnnotations, drawCropShade, drawSelection } from './render';
+  import SidePanel from './SidePanel.svelte';
+  import StyleBar from './StyleBar.svelte';
+  import Toolbar from './Toolbar.svelte';
+
+  type TextShape = Extract<Shape, { kind: 'text' }>;
+  interface TextEdit {
+    id: string | null;
+    at: Point;
+    value: string;
+    color: string;
+    fontSize: number;
+  }
+
+  const isMac = navigator.userAgent.includes('Mac');
+  const density = window.devicePixelRatio || 1;
+
+  let init = $state<api.EditorInit | null>(null);
+  let failed = $state(false);
+  let hist = $state.raw<History<Doc>>(start(emptyDoc(1, 1)));
+  let tool = $state<Tool>('arrow');
+  let style = $state<Style>(defaultStyle(density));
+  let selected = $state<string | null>(null);
+  let view = $state.raw<View>({ zoom: 1, panX: 0, panY: 0 });
+  let viewW = $state(0);
+  let viewH = $state(0);
+  let notes = $state('');
+  let message = $state('');
+  let busy = $state(false);
+  let panelOpen = $state(true);
+  let confirmDelete = $state(false);
+  let ocr = $state<api.OcrStatus>({ available: false });
+  let text = $state<TextEdit | null>(null);
+  let canvas = $state<HTMLCanvasElement>();
+  let textArea = $state<HTMLTextAreaElement>();
+
+  // Imperative drawing state (not rendered by Svelte).
+  let base: HTMLCanvasElement | null = null;
+  const scratch = document.createElement('canvas');
+  const measureCtx = document.createElement('canvas').getContext('2d')!;
+  let gesture: Gesture = IDLE;
+  let panFrom: Point | null = null;
+  let spaceDown = $state(false);
+  let fitted = false;
+  let closing = false;
+  let frame = 0;
+  let notesTimer = 0;
+
+  const doc = $derived(hist.present);
+  const selectedShape = $derived(selected ? (findShape(doc, selected) ?? null) : null);
+
+  function schedule() {
+    if (frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      draw();
+    });
+  }
+
+  $effect(() => {
+    // Redraw whenever what is shown changes.
+    void [doc, selected, view, viewW, viewH, tool, text];
+    schedule();
+  });
+
+  $effect(() => {
+    if (init && viewW > 0 && viewH > 0 && !fitted) {
+      fitted = true;
+      fitView();
+    }
+  });
+
+  function draw() {
+    if (!canvas || !base || !init) return;
+    const dpr = window.devicePixelRatio || 1;
+    const w = Math.max(1, Math.round(viewW * dpr));
+    const h = Math.max(1, Math.round(viewH * dpr));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    const ctx = canvas.getContext('2d')!;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    ctx.setTransform(dpr * view.zoom, 0, 0, dpr * view.zoom, dpr * view.panX, dpr * view.panY);
+    // Crisp pixels when zoomed in, smooth when zoomed out.
+    ctx.imageSmoothingEnabled = view.zoom * dpr < 2;
+    ctx.drawImage(base, 0, 0);
+    let shown = preview(doc, gesture);
+    if (text?.id) shown = removeShape(shown, text.id);
+    drawAnnotations(ctx, base, shown, scratch);
+    const crop = gesture.kind === 'crop' ? gesture.box : shown.crop;
+    if (crop) drawCropShade(ctx, shown, crop, view.zoom);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const sel = selected ? findShape(shown, selected) : undefined;
+    if (sel && tool === 'select') drawSelection(ctx, sel, view);
+  }
+
+  function apply(next: Doc) {
+    hist = commit(hist, next);
+  }
+
+  function fitView() {
+    if (init) view = fit(init.width, init.height, viewW, viewH, 1 / density);
+  }
+
+  function local(e: MouseEvent): Point {
+    const r = canvas!.getBoundingClientRect();
+    return { x: e.clientX - r.x, y: e.clientY - r.y };
+  }
+
+  function onPointerDown(e: PointerEvent) {
+    if (!base || !canvas) return;
+    if (text) {
+      commitText();
+      return;
+    }
+    const s = local(e);
+    if (e.button === 1 || (e.button === 0 && spaceDown)) {
+      panFrom = s;
+      canvas.setPointerCapture(e.pointerId);
+      return;
+    }
+    if (e.button !== 0) return;
+    canvas.setPointerCapture(e.pointerId);
+    const p = toImage(view, s.x, s.y);
+    const tol = 6 / view.zoom;
+    if (tool === 'picker') {
+      pickColor(p);
+      return;
+    }
+    if (tool === 'text') {
+      const id = hitTest(doc, p, tol);
+      const hit = id ? findShape(doc, id) : undefined;
+      openText(p, hit?.kind === 'text' ? hit : undefined);
+      return;
+    }
+    const r = begin(doc, tool, style, p, selected, tol);
+    selected = r.selected;
+    if (r.doc) apply(r.doc);
+    gesture = r.gesture;
+    schedule();
+  }
+
+  function onPointerMove(e: PointerEvent) {
+    const s = local(e);
+    if (panFrom) {
+      view = panBy(view, s.x - panFrom.x, s.y - panFrom.y);
+      panFrom = s;
+      return;
+    }
+    if (gesture.kind === 'idle') return;
+    gesture = drag(gesture, toImage(view, s.x, s.y), e.shiftKey);
+    schedule();
+  }
+
+  function onPointerUp() {
+    if (panFrom) {
+      panFrom = null;
+      return;
+    }
+    if (gesture.kind === 'idle') return;
+    const r = end(doc, gesture);
+    gesture = IDLE;
+    if (r) {
+      apply(r.doc);
+      selected = r.selected;
+    }
+    schedule();
+  }
+
+  function onDoubleClick(e: MouseEvent) {
+    if (tool !== 'select' || !base) return;
+    const s = local(e);
+    const p = toImage(view, s.x, s.y);
+    const id = hitTest(doc, p, 6 / view.zoom);
+    const hit = id ? findShape(doc, id) : undefined;
+    if (hit?.kind === 'text') openText(p, hit);
+  }
+
+  function onWheel(e: WheelEvent) {
+    e.preventDefault();
+    const s = local(e);
+    if (e.ctrlKey || e.metaKey) view = zoomAt(view, Math.exp(-e.deltaY * 0.01), s.x, s.y);
+    else view = panBy(view, -e.deltaX, -e.deltaY);
+  }
+
+  function measureText(value: string, fontSize: number) {
+    measureCtx.font = fontFor(fontSize);
+    return layoutText(value, fontSize, (line) => measureCtx.measureText(line).width);
+  }
+
+  function openText(at: Point, existing?: TextShape) {
+    selected = existing?.id ?? null;
+    text = existing
+      ? { id: existing.id, at: { x: existing.box.x, y: existing.box.y }, value: existing.text, color: existing.color, fontSize: existing.fontSize }
+      : { id: null, at, value: '', color: style.color, fontSize: style.fontSize };
+    queueMicrotask(() => textArea?.focus());
+  }
+
+  function commitText() {
+    const edit = text;
+    if (!edit) return;
+    text = null;
+    const value = edit.value.replace(/\s+$/, '');
+    if (!value) {
+      if (edit.id) apply(removeShape(doc, edit.id));
+      selected = null;
+      return;
+    }
+    const lay = measureText(value, edit.fontSize);
+    const shape: Shape = {
+      id: edit.id ?? nextId(doc),
+      kind: 'text',
+      box: { x: edit.at.x, y: edit.at.y, width: lay.width, height: lay.height },
+      text: value,
+      color: edit.color,
+      fontSize: edit.fontSize,
+    };
+    apply(edit.id ? replaceShape(doc, shape) : addShape(doc, shape));
+    selected = shape.id;
+  }
+
+  function setStyle(patch: Partial<Style>) {
+    style = { ...style, ...patch };
+    if (text) {
+      if (patch.color) text.color = patch.color;
+      if (patch.fontSize) text.fontSize = patch.fontSize;
+    }
+    const current = selectedShape;
+    if (!current) return;
+    const shapePatch =
+      current.kind === 'highlighter' && patch.width !== undefined ? { ...patch, width: patch.width * HIGHLIGHTER_FACTOR } : patch;
+    let next = applyStyle(current, shapePatch);
+    if (next.kind === 'text') {
+      const lay = measureText(next.text, next.fontSize);
+      next = { ...next, box: { ...next.box, width: lay.width, height: lay.height } };
+    }
+    if (JSON.stringify(next) !== JSON.stringify(current)) apply(replaceShape(doc, next));
+  }
+
+  function setTool(next: Tool) {
+    commitText();
+    tool = next;
+    if (next !== 'select') selected = null;
+    message = '';
+  }
+
+  function pickColor(p: Point) {
+    if (!base || p.x < 0 || p.y < 0 || p.x >= base.width || p.y >= base.height) return;
+    const [r, g, b] = base.getContext('2d')!.getImageData(Math.floor(p.x), Math.floor(p.y), 1, 1).data;
+    const color = toHex(r, g, b);
+    setStyle({ color });
+    message = t('editor.picked', { color });
+  }
+
+  function run(cmd: Command) {
+    switch (cmd.kind) {
+      case 'tool':
+        setTool(cmd.tool);
+        break;
+      case 'undo':
+        if (canUndo(hist)) {
+          hist = undo(hist);
+          selected = null;
+        }
+        break;
+      case 'redo':
+        if (canRedo(hist)) {
+          hist = redo(hist);
+          selected = null;
+        }
+        break;
+      case 'copy':
+      case 'save':
+      case 'saveAs':
+        void act(cmd.kind);
+        break;
+      case 'delete':
+        if (selected) {
+          apply(removeShape(doc, selected));
+          selected = null;
+        }
+        break;
+      case 'zoomIn':
+        view = zoomAt(view, 1.25, viewW / 2, viewH / 2);
+        break;
+      case 'zoomOut':
+        view = zoomAt(view, 0.8, viewW / 2, viewH / 2);
+        break;
+      case 'zoomFit':
+        fitView();
+        break;
+      case 'zoomActual':
+        if (init) view = centered(1 / density, init.width, init.height, viewW, viewH);
+        break;
+      case 'escape':
+        if (gesture.kind !== 'idle') {
+          gesture = IDLE;
+          schedule();
+        } else {
+          selected = null;
+        }
+        break;
+      case 'close':
+        void requestClose();
+        break;
+    }
+  }
+
+  function onKeyDown(e: KeyboardEvent) {
+    if (confirmDelete) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('textarea, input, select')) {
+      if (text && e.key === 'Escape') {
+        e.preventDefault();
+        commitText();
+      }
+      return;
+    }
+    if (e.code === 'Space') {
+      spaceDown = true;
+      e.preventDefault();
+      return;
+    }
+    const cmd = commandFor(e, isMac);
+    if (!cmd) return;
+    e.preventDefault();
+    run(cmd);
+  }
+
+  function onKeyUp(e: KeyboardEvent) {
+    if (e.code === 'Space') spaceDown = false;
+  }
+
+  function replyText(r: api.SaveReply): string {
+    if (r.status === 'saved') return t('editor.saved');
+    if (r.status === 'no_folder') return t('editor.notSavedNoFolder');
+    return '';
+  }
+
+  async function act(action: api.EditorAction) {
+    if (busy || !base) return;
+    if (action === 'delete') {
+      confirmDelete = true;
+      return;
+    }
+    commitText();
+    busy = true;
+    message = action === 'reveal' ? '' : t('editor.working');
+    try {
+      switch (action) {
+        case 'copy':
+          await api.copyPng(await flattenPng(doc, base));
+          message = t('editor.copied');
+          break;
+        case 'save':
+          message = replyText(await api.save(await flattenPng(doc, base)));
+          break;
+        case 'saveAs':
+          message = replyText(await api.saveAs(await flattenPng(doc, base)));
+          break;
+        case 'reveal':
+          await api.reveal();
+          break;
+      }
+    } catch (err) {
+      message = t('common.failed', { reason: String(err) });
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function deleteCapture() {
+    confirmDelete = false;
+    closing = true;
+    try {
+      await api.remove();
+    } catch (err) {
+      closing = false;
+      message = t('common.failed', { reason: String(err) });
+    }
+  }
+
+  async function requestClose() {
+    if (closing) return;
+    closing = true;
+    commitText();
+    window.clearTimeout(notesTimer);
+    try {
+      await api.close(isEmpty(doc) ? null : serialize(doc), notes);
+    } catch {
+      closing = false;
+      message = t('editor.closeFailed');
+    }
+  }
+
+  function onNotes(value: string) {
+    notes = value;
+    window.clearTimeout(notesTimer);
+    notesTimer = window.setTimeout(() => {
+      api.setNotes(notes).catch(() => {});
+    }, 800);
+  }
+
+  async function load() {
+    try {
+      const i = await api.init();
+      if (!i) {
+        failed = true;
+        return;
+      }
+      base = await loadRgba(i.imageUrl, i.width, i.height);
+      hist = start(parseDoc(i.annotations, i.width, i.height));
+      notes = i.notes;
+      init = i;
+      ocr = await api.ocrStatus().catch(() => ({ available: false }));
+    } catch {
+      failed = true;
+    }
+  }
+
+  onMount(() => {
+    void load();
+    const unlisten = api.onCloseRequested(() => void requestClose());
+    const wheel = (e: WheelEvent) => onWheel(e);
+    const target = canvas;
+    target?.addEventListener('wheel', wheel, { passive: false });
+    return () => {
+      void unlisten.then((f) => f());
+      target?.removeEventListener('wheel', wheel);
+    };
+  });
+</script>
+
+<svelte:window onkeydown={onKeyDown} onkeyup={onKeyUp} onblur={() => (spaceDown = false)} />
+
+<div class="editor" class:panel-open={panelOpen}>
+  <Toolbar
+    {tool}
+    {busy}
+    canUndo={canUndo(hist)}
+    canRedo={canRedo(hist)}
+    {panelOpen}
+    onTool={setTool}
+    onUndo={() => run({ kind: 'undo' })}
+    onRedo={() => run({ kind: 'redo' })}
+    onAction={(a) => void act(a)}
+    onTogglePanel={() => (panelOpen = !panelOpen)}
+  />
+  <StyleBar
+    {tool}
+    {style}
+    selected={selectedShape}
+    hasCrop={doc.crop !== null}
+    {density}
+    onStyle={setStyle}
+    onResetCrop={() => apply(setCrop(doc, null))}
+  />
+  <div class="stage" dir="ltr" bind:clientWidth={viewW} bind:clientHeight={viewH}>
+    <canvas
+      bind:this={canvas}
+      class="canvas"
+      class:pan={spaceDown}
+      data-tool={tool}
+      onpointerdown={onPointerDown}
+      onpointermove={onPointerMove}
+      onpointerup={onPointerUp}
+      onpointercancel={onPointerUp}
+      ondblclick={onDoubleClick}
+    ></canvas>
+    {#if text}
+      {@const pos = toScreen(view, text.at.x, text.at.y)}
+      {@const lay = measureText(text.value || ' ', text.fontSize)}
+      <textarea
+        bind:this={textArea}
+        bind:value={text.value}
+        class="text-edit"
+        rows={lay.lines.length}
+        placeholder={t('editor.textPlaceholder')}
+        style="transform: translate({pos.x}px, {pos.y}px); inline-size: {Math.max(120, lay.width * view.zoom + 24)}px; font: 600 {text.fontSize * view.zoom}px/1.25 {FONT_FAMILY}; color: {text.color};"
+        onblur={commitText}
+      ></textarea>
+    {/if}
+    {#if failed}
+      <p class="state error">{t('editor.failed')}</p>
+    {:else if !init}
+      <p class="state muted">{t('common.loading')}</p>
+    {/if}
+  </div>
+  {#if panelOpen}
+    <SidePanel
+      {notes}
+      historyOn={init?.historyId != null}
+      {ocr}
+      {onNotes}
+      onRecognize={() => api.ocrRecognize(doc.crop)}
+      onCopyText={(value) => api.copyText(value)}
+    />
+  {/if}
+  <footer class="status">
+    {#if init}
+      <span>{t('editor.status.size', { width: init.width, height: init.height })}</span>
+      <span>{t('editor.status.zoom', { zoom: Math.round(view.zoom * density * 100) })}</span>
+    {/if}
+    <span class="message" role="status">{message}</span>
+  </footer>
+</div>
+
+<ConfirmDialog
+  open={confirmDelete}
+  title={t('editor.deleteTitle')}
+  message={init?.historyId != null ? t('editor.deleteMessage') : t('editor.deleteMessageNoHistory')}
+  confirmLabel={t('common.delete')}
+  danger
+  onconfirm={() => void deleteCapture()}
+  oncancel={() => (confirmDelete = false)}
+/>
+
+<style>
+  .editor {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+    block-size: 100%;
+  }
+
+  .editor.panel-open {
+    grid-template-columns: minmax(0, 1fr) 280px;
+  }
+
+  .stage {
+    position: relative;
+    overflow: hidden;
+    background: var(--canvas);
+  }
+
+  .canvas {
+    position: absolute;
+    inset: 0;
+    display: block;
+    inline-size: 100%;
+    block-size: 100%;
+    cursor: crosshair;
+    touch-action: none;
+  }
+
+  .canvas[data-tool='select'] {
+    cursor: default;
+  }
+
+  .canvas[data-tool='text'] {
+    cursor: text;
+  }
+
+  .canvas.pan {
+    cursor: grab;
+  }
+
+  .text-edit {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-start: 0;
+    min-block-size: 0;
+    margin: 0;
+    padding: 0;
+    border: 1px dashed var(--accent);
+    border-radius: 0;
+    background: transparent;
+    resize: none;
+    overflow: hidden;
+    outline: none;
+    white-space: pre;
+  }
+
+  .state {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+  }
+
+  .status {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding-block: 4px;
+    padding-inline: 12px;
+    border-block-start: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text-muted);
+    font-size: 12px;
+  }
+
+  .message {
+    margin-inline-start: auto;
+  }
+</style>

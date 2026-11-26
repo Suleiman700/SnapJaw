@@ -1,7 +1,8 @@
 // Externalised UI strings (spec §4: English only at launch, RTL-ready).
 import { common } from './common.en';
+import { editor } from './editor.en';
 
-const en = { ...common } as const;
+const en = { ...common, ...editor } as const;
 
 export type StringKey = keyof typeof en;
 export type Params = Record<string, string | number>;
