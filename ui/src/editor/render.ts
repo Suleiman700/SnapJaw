@@ -1,0 +1,240 @@
+// Canvas 2D drawing of the annotation document (no drawing library). Shapes are
+// drawn in image coordinates: the caller sets the transform (zoom/pan on screen,
+// identity when flattening).
+
+import type { BlurMode, Box, Doc, Point, Shape } from './model/types';
+import { bounds, handlePoints, stepNumber } from './model/shapes';
+import { FONT_FAMILY, LINE_HEIGHT, fontFor } from './model/style';
+import { toScreen, type View } from './model/viewport';
+
+export const SPOTLIGHT_DIM = 'rgba(0, 0, 0, 0.55)';
+export const CROP_SHADE = 'rgba(0, 0, 0, 0.6)';
+export const SELECTION = '#0a84ff';
+
+type BlurShape = Extract<Shape, { kind: 'blur' }>;
+
+export function arrowGeometry(a: Point, b: Point, width: number): { shaftEnd: Point; head: [Point, Point, Point] } {
+  const angle = Math.atan2(b.y - a.y, b.x - a.x);
+  const length = Math.max(10, width * 4);
+  const spread = Math.PI / 7;
+  const left = { x: b.x - length * Math.cos(angle - spread), y: b.y - length * Math.sin(angle - spread) };
+  const right = { x: b.x - length * Math.cos(angle + spread), y: b.y - length * Math.sin(angle + spread) };
+  // Stop the shaft inside the head so its round cap does not poke through the tip.
+  const back = length * Math.cos(spread) * 0.9;
+  return { shaftEnd: { x: b.x - back * Math.cos(angle), y: b.y - back * Math.sin(angle) }, head: [b, left, right] };
+}
+
+export function intersect(a: Box, b: Box): Box | null {
+  const x1 = Math.max(a.x, b.x);
+  const y1 = Math.max(a.y, b.y);
+  const x2 = Math.min(a.x + a.width, b.x + b.width);
+  const y2 = Math.min(a.y + a.height, b.y + b.height);
+  return x2 > x1 && y2 > y1 ? { x: x1, y: y1, width: x2 - x1, height: y2 - y1 } : null;
+}
+
+/** `outer` minus the union of `holes`, as non-overlapping rectangles (grid cells). */
+export function complementRects(outer: Box, holes: Box[]): Box[] {
+  const hs = holes.map((h) => intersect(h, outer)).filter((h): h is Box => h !== null);
+  if (hs.length === 0) return [outer];
+  const xs = [...new Set([outer.x, outer.x + outer.width, ...hs.flatMap((h) => [h.x, h.x + h.width])])].sort((a, b) => a - b);
+  const ys = [...new Set([outer.y, outer.y + outer.height, ...hs.flatMap((h) => [h.y, h.y + h.height])])].sort((a, b) => a - b);
+  const out: Box[] = [];
+  for (let j = 0; j + 1 < ys.length; j += 1) {
+    for (let i = 0; i + 1 < xs.length; i += 1) {
+      const cx = (xs[i] + xs[i + 1]) / 2;
+      const cy = (ys[j] + ys[j + 1]) / 2;
+      const covered = hs.some((h) => cx > h.x && cx < h.x + h.width && cy > h.y && cy < h.y + h.height);
+      if (!covered) out.push({ x: xs[i], y: ys[j], width: xs[i + 1] - xs[i], height: ys[j + 1] - ys[j] });
+    }
+  }
+  return out;
+}
+
+/** Downscale size for a blur/pixelate area; `smooth` = bilinear upscale (blur). */
+export function blurPlan(box: Box, block: number, mode: BlurMode): { sw: number; sh: number; smooth: boolean } {
+  return {
+    sw: Math.max(1, Math.ceil(box.width / block)),
+    sh: Math.max(1, Math.ceil(box.height / block)),
+    smooth: mode === 'blur',
+  };
+}
+
+export interface Layers {
+  blurs: BlurShape[];
+  spotlights: Box[];
+  marks: Shape[];
+}
+
+export function layers(doc: Doc): Layers {
+  const out: Layers = { blurs: [], spotlights: [], marks: [] };
+  for (const s of doc.shapes) {
+    if (s.kind === 'blur') out.blurs.push(s);
+    else if (s.kind === 'spotlight') out.spotlights.push(s.box);
+    else out.marks.push(s);
+  }
+  return out;
+}
+
+export const outputBox = (doc: Doc): Box => doc.crop ?? { x: 0, y: 0, width: doc.width, height: doc.height };
+
+const imageBox = (doc: Doc): Box => ({ x: 0, y: 0, width: doc.width, height: doc.height });
+
+/** Everything in `doc` on top of the already-drawn capture. `scratch` is a spare canvas. */
+export function drawAnnotations(ctx: CanvasRenderingContext2D, base: CanvasImageSource, doc: Doc, scratch: HTMLCanvasElement): void {
+  const { blurs, spotlights, marks } = layers(doc);
+  for (const b of blurs) drawBlur(ctx, base, doc, b, scratch);
+  if (spotlights.length > 0) {
+    ctx.save();
+    ctx.fillStyle = SPOTLIGHT_DIM;
+    for (const r of complementRects(imageBox(doc), spotlights)) ctx.fillRect(r.x, r.y, r.width, r.height);
+    ctx.restore();
+  }
+  for (const s of marks) drawMark(ctx, doc, s);
+}
+
+function drawBlur(ctx: CanvasRenderingContext2D, base: CanvasImageSource, doc: Doc, s: BlurShape, scratch: HTMLCanvasElement): void {
+  // Source rectangles outside the image draw nothing in some engines: clip first.
+  const box = intersect(s.box, imageBox(doc));
+  if (!box) return;
+  const plan = blurPlan(box, s.block, s.mode);
+  scratch.width = plan.sw;
+  scratch.height = plan.sh;
+  const small = scratch.getContext('2d')!;
+  small.imageSmoothingEnabled = true;
+  small.clearRect(0, 0, plan.sw, plan.sh);
+  small.drawImage(base, box.x, box.y, box.width, box.height, 0, 0, plan.sw, plan.sh);
+  ctx.save();
+  ctx.imageSmoothingEnabled = plan.smooth;
+  ctx.drawImage(scratch, 0, 0, plan.sw, plan.sh, box.x, box.y, box.width, box.height);
+  ctx.restore();
+}
+
+function strokePath(ctx: CanvasRenderingContext2D, points: Point[]): void {
+  ctx.beginPath();
+  ctx.moveTo(points[0].x, points[0].y);
+  if (points.length === 1) ctx.lineTo(points[0].x, points[0].y);
+  for (const p of points.slice(1)) ctx.lineTo(p.x, p.y);
+  ctx.stroke();
+}
+
+function drawMark(ctx: CanvasRenderingContext2D, doc: Doc, s: Shape): void {
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  switch (s.kind) {
+    case 'line':
+      ctx.strokeStyle = s.color;
+      ctx.lineWidth = s.width;
+      strokePath(ctx, [s.a, s.b]);
+      break;
+    case 'arrow': {
+      const g = arrowGeometry(s.a, s.b, s.width);
+      ctx.strokeStyle = s.color;
+      ctx.fillStyle = s.color;
+      ctx.lineWidth = s.width;
+      strokePath(ctx, [s.a, g.shaftEnd]);
+      ctx.beginPath();
+      ctx.moveTo(g.head[0].x, g.head[0].y);
+      ctx.lineTo(g.head[1].x, g.head[1].y);
+      ctx.lineTo(g.head[2].x, g.head[2].y);
+      ctx.closePath();
+      ctx.fill();
+      break;
+    }
+    case 'rect':
+      if (s.fill) {
+        ctx.fillStyle = s.color;
+        ctx.fillRect(s.box.x, s.box.y, s.box.width, s.box.height);
+      } else {
+        ctx.strokeStyle = s.color;
+        ctx.lineWidth = s.width;
+        ctx.lineJoin = 'miter';
+        ctx.strokeRect(s.box.x, s.box.y, s.box.width, s.box.height);
+      }
+      break;
+    case 'ellipse': {
+      const { x, y, width, height } = s.box;
+      ctx.beginPath();
+      ctx.ellipse(x + width / 2, y + height / 2, width / 2, height / 2, 0, 0, Math.PI * 2);
+      if (s.fill) {
+        ctx.fillStyle = s.color;
+        ctx.fill();
+      } else {
+        ctx.strokeStyle = s.color;
+        ctx.lineWidth = s.width;
+        ctx.stroke();
+      }
+      break;
+    }
+    case 'pen':
+    case 'highlighter':
+      if (s.kind === 'highlighter') {
+        ctx.globalAlpha = 0.4;
+        ctx.globalCompositeOperation = 'multiply';
+      }
+      ctx.strokeStyle = s.color;
+      ctx.lineWidth = s.width;
+      strokePath(ctx, s.points);
+      break;
+    case 'text': {
+      const lineHeight = s.fontSize * LINE_HEIGHT;
+      ctx.fillStyle = s.color;
+      ctx.font = fontFor(s.fontSize);
+      ctx.textBaseline = 'top';
+      s.text.split('\n').forEach((line, i) => {
+        ctx.fillText(line, s.box.x, s.box.y + i * lineHeight + (lineHeight - s.fontSize) / 2);
+      });
+      break;
+    }
+    case 'step': {
+      ctx.beginPath();
+      ctx.arc(s.at.x, s.at.y, s.radius, 0, Math.PI * 2);
+      ctx.fillStyle = s.color;
+      ctx.fill();
+      ctx.lineWidth = Math.max(1, s.radius * 0.12);
+      ctx.strokeStyle = '#ffffff';
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = `700 ${Math.round(s.radius * 1.1)}px ${FONT_FAMILY}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(stepNumber(doc, s.id)), s.at.x, s.at.y + s.radius * 0.05);
+      break;
+    }
+    default:
+      break; // blur and spotlight are drawn as layers
+  }
+  ctx.restore();
+}
+
+/** Dim everything outside `crop` and outline it (editor view only, not flattened). */
+export function drawCropShade(ctx: CanvasRenderingContext2D, doc: Doc, crop: Box, zoom: number): void {
+  ctx.save();
+  ctx.fillStyle = CROP_SHADE;
+  for (const r of complementRects(imageBox(doc), [crop])) ctx.fillRect(r.x, r.y, r.width, r.height);
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 1 / zoom;
+  ctx.setLineDash([6 / zoom, 4 / zoom]);
+  ctx.strokeRect(crop.x, crop.y, crop.width, crop.height);
+  ctx.restore();
+}
+
+/** Dashed bounds and square handles, in CSS pixels (identity × dpr transform). */
+export function drawSelection(ctx: CanvasRenderingContext2D, s: Shape, view: View): void {
+  const b = bounds(s);
+  const tl = toScreen(view, b.x, b.y);
+  const br = toScreen(view, b.x + b.width, b.y + b.height);
+  ctx.save();
+  ctx.strokeStyle = SELECTION;
+  ctx.lineWidth = 1;
+  ctx.setLineDash([4, 3]);
+  ctx.strokeRect(tl.x - 0.5, tl.y - 0.5, br.x - tl.x + 1, br.y - tl.y + 1);
+  ctx.setLineDash([]);
+  for (const { at } of handlePoints(s)) {
+    const p = toScreen(view, at.x, at.y);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(p.x - 4, p.y - 4, 8, 8);
+    ctx.strokeRect(p.x - 4, p.y - 4, 8, 8);
+  }
+  ctx.restore();
+}
