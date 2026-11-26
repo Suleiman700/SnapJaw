@@ -81,7 +81,8 @@ snapjaw/
   - Translates hotkey, tray and CLI events into core calls.
   - Manages windows.
   - Exposes IPC commands to the UI.
-- **`ui` never touches pixels for output.** It sends selection rectangles and an annotation document (JSON) to Rust. Rust produces the final image from the original full-resolution frames, so HiDPI is preserved.
+- **Capture pixels come from Rust.** The UI sends selection rectangles; Rust crops and composes the capture from the original full-resolution frames, so HiDPI is preserved.
+- **Annotations are flattened by the editor.** The editor renders annotations onto an offscreen canvas at the capture's native pixel size and returns a PNG for output. Rust does not render text or shapes, so no font library is needed. The vector annotation document is still stored separately for re-editing.
 
 ### Fast freeze
 
@@ -151,7 +152,7 @@ snapjaw/
    - Default after-capture action, copy to clipboard toggle.
    - Save folder, filename pattern (tokens `{date}`, `{time}`, `{mode}`, `{n}`; default `SnapJaw {date} {time}`).
    - Format PNG or JPG plus quality.
-5. **History:** enable/disable, auto-delete after N days (default 30), max size in MB (default 2048). Starred items are never auto-deleted. "Clear all" requires confirmation.
+5. **History:** enable/disable, auto-delete after N days (default 30), max size in MB (default 2048). Starred items are never auto-deleted. "Clear all" requires confirmation; the confirm dialog has an "also delete starred" checkbox (off by default).
 6. **Permissions (macOS):** Screen Recording and Accessibility status, with buttons that open System Settings.
 
 ## 5. Error handling
@@ -190,7 +191,7 @@ Builds are published free on GitHub Releases, produced by CI. They are unsigned 
 
 ## 8. Phases
 
-Each phase gets its own implementation plan.
+Each phase gets its own implementation plan. Phase 1 is split into three plans: **1a** core library (`snapjaw-core` + CI), **1b** app shell (Tauri, tray, hotkeys, overlay, output), **1c** UI (editor, history, settings windows).
 
 1. **Core:**
    - Tauri shell, tray, settings, hotkeys, single instance, CLI
@@ -218,5 +219,7 @@ Approved by the owner on 2026-11-26. Adding anything else requires new approval.
 | Linux OCR | `tesseract` CLI (user-installed, not bundled) | Apache-2.0 |
 | Scrolling (phase 3) | `enigo` | MIT |
 | UI | `svelte`, `vite`, `typescript`, `@tauri-apps/api`, `vitest` | MIT / Apache-2.0 |
+| Dates | `chrono` (approved 2026-11-26) | MIT/Apache-2.0 |
+| Tests only | `tempfile` (approved 2026-11-26) | MIT/Apache-2.0 |
 
 Transitive dependencies of these packages are accepted as part of the approval. Each new package's license and maintenance status are checked when it is added.
