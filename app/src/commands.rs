@@ -10,7 +10,7 @@ use crate::state::{AppState, lock};
 use snapjaw_core::hotkeys::HotkeyAction;
 use snapjaw_core::settings::Settings;
 use std::collections::BTreeMap;
-use tauri::{AppHandle, State, WebviewWindow};
+use tauri::{AppHandle, Emitter, State, WebviewWindow};
 
 /// What the calling overlay window should show, or `None` if no capture is open.
 #[tauri::command]
@@ -71,10 +71,14 @@ pub fn save_settings(
     settings: Settings,
 ) -> Result<(), String> {
     let mut new = settings;
+    // The history folder only changes through `change_history_location`, which
+    // moves or reopens the history first.
+    new.history.location = state.settings().history.location;
     new.normalize();
     state.store.save(&new).map_err(|e| e.to_string())?;
     let old = std::mem::replace(&mut *lock(&state.settings), new.clone());
     startup::apply_changes(&app, &old, &new);
+    let _ = app.emit("settings:changed", &new);
     Ok(())
 }
 

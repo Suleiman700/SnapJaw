@@ -55,3 +55,11 @@ pub fn apply(app: &AppHandle, settings: &Settings) {
     *lock(&state.shortcuts) = map;
     *lock(&state.hotkey_status) = status;
 }
+
+/// Turn every global hotkey off (while the settings window records a shortcut).
+/// `apply` turns them back on.
+pub fn suspend(app: &AppHandle) {
+    if let Err(e) = app.global_shortcut().unregister_all() {
+        tracing::warn!(error = %e, "could not pause hotkeys");
+    }
+}

@@ -26,6 +26,7 @@ pub mod preview;
 pub mod registration;
 pub mod reveal;
 pub mod session;
+pub mod settings_view;
 pub mod shortcuts;
 pub mod startup;
 pub mod state;
@@ -57,8 +58,11 @@ pub fn run() {
     tauri::Builder::default()
         // Must be first: a second launch forwards its arguments here and exits.
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            if let Cli::Capture(action) = cli::parse(argv.get(1..).unwrap_or_default()) {
-                actions::run(app, action);
+            match cli::parse(argv.get(1..).unwrap_or_default()) {
+                Cli::Capture(action) => actions::run(app, action),
+                // A second plain launch opens Settings (reachable without the tray icon).
+                Cli::Start => settings_view::open_window(app),
+                Cli::Print(_) | Cli::Fail(_) => {}
             }
         }))
         .plugin(shortcuts::plugin())
@@ -96,6 +100,19 @@ pub fn run() {
             history_view::history_open,
             history_view::history_copy,
             history_view::history_annotations,
+            settings_view::pick_folder,
+            settings_view::filename_preview,
+            settings_view::hotkey_check,
+            settings_view::accelerator_check,
+            settings_view::default_hotkeys,
+            settings_view::hotkeys_suspend,
+            settings_view::history_location,
+            settings_view::inspect_history_folder,
+            settings_view::change_history_location,
+            settings_view::open_log_folder,
+            settings_view::permissions_status,
+            settings_view::open_permission_settings,
+            settings_view::open_history,
             clip::copy_png,
             clip::copy_text,
             ocr::ocr_status,

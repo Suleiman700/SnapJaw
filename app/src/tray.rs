@@ -1,6 +1,7 @@
 //! Tray icon and menu.
 
 use crate::actions;
+use crate::settings_view;
 use snapjaw_core::hotkeys::HotkeyAction;
 use tauri::AppHandle;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -54,6 +55,13 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     for (id, text, _) in WINDOWS {
         menu.append(&MenuItem::with_id(app, id, text, true, None::<&str>)?)?;
     }
+    menu.append(&MenuItem::with_id(
+        app,
+        "settings",
+        "Settings…",
+        true,
+        None::<&str>,
+    )?)?;
     menu.append(&PredefinedMenuItem::separator(app)?)?;
     menu.append(&MenuItem::with_id(
         app,
@@ -68,6 +76,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(true)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "quit" => app.exit(0),
+            "settings" => settings_view::open_window(app),
             id => {
                 if let Some(action) = action_for(id) {
                     actions::run(app, action);

@@ -9,6 +9,7 @@ const CAPABILITIES: &[(&str, &str)] = &[
     ("editor", include_str!("../capabilities/editor.json")),
     ("preview", include_str!("../capabilities/preview.json")),
     ("history", include_str!("../capabilities/history.json")),
+    ("settings", include_str!("../capabilities/settings.json")),
 ];
 
 fn granted_commands(json: &str) -> Vec<String> {
@@ -35,12 +36,7 @@ fn every_grant_exists_and_every_command_is_granted() {
             granted.insert(command);
         }
     }
-    // Granted by windows added later in plan 1c (removed from this list as they land).
-    const NOT_YET_GRANTED: &[&str] = &["save_settings", "hotkey_status"];
     for command in COMMANDS {
-        if NOT_YET_GRANTED.contains(command) {
-            continue;
-        }
         assert!(granted.contains(*command), "no window may call {command}");
     }
 }
