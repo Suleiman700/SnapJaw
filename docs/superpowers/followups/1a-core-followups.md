@@ -48,3 +48,21 @@ These come from the final whole-branch review of `feat/core-library` (2026-11-26
 - The all-screens image is 11136×2234. That is correct: the output uses the highest scale (2.0), so the 1080p screens are upscaled.
 - **The grab took 779 ms in a debug build and 306 ms in release (3 monitors, sequential), about 100 ms per monitor.** The target is under 150 ms. In 1b: capture monitors in parallel threads with metadata collected first, measure again, and if needed look at xcap's macOS capture path (or ScreenCaptureKit directly).
 - **Window picking is wrong on macOS.** Only 2 pickable windows were found, and the frontmost app was "Window Server" (menu bar/system surfaces). Normal app windows are missing. Investigate in 1b: either xcap getters fail for most windows and `list_windows` drops them via `.ok()?`, or system-owned windows need filtering (e.g. by layer or owner). The window-capture mode and the `{app}` name both depend on this fix.
+
+## Resolved in 1b (2026-11-26)
+
+- **macOS window list:** read once from `CGWindowList`, layer-0 windows only, untitled windows kept. Owner run: 5 pickable windows, frontmost PhpStorm (previously only "Window Server").
+- **Parallel grab:** metadata first, then threads. Owner runs: 260 ms release (grab example), 415–556 ms debug app. **Still above the 150 ms target.**
+- **Capture output:**
+  - Seam fix (edges rounded once) and pixel-repeat upscale for integer ratios. Native PNG went from 26.7 MB to 13.8 MB on the owner's 3 screens.
+  - xcap unit mapping (`coords`): macOS verified by the owner. **Windows at 125/150 % is still pending an owner run.**
+- **Files and settings:**
+  - `create_new` writer and 199-byte stem cap.
+  - Settings fsync and non-fatal backups.
+  - `HistorySettings.location`.
+- **History:**
+  - `user_version` check and `busy_timeout`.
+  - Local-time month folders.
+  - Redacted `Debug`.
+- **Hotkey conflict rules:** all pairs, duplicate action, `CmdOrCtrl` combined with `Ctrl`/`Super` rejected.
+- **Build:** MSRV job is now 1.90. Local dev uses rustup stable via `rust-toolchain.toml`.
