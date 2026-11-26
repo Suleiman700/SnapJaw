@@ -3,7 +3,7 @@ import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { fileURLToPath } from 'node:url';
 
 // One HTML page per window. Each window task appends its page.
-const pages = ['overlay', 'editor', 'preview'];
+const pages = ['overlay', 'editor', 'preview', 'settings'];
 
 // Tauri serves `ui/dist` in release builds and this dev server in `tauri dev`.
 export default defineConfig({
