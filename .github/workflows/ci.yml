@@ -20,7 +20,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y pkg-config libclang-dev libxcb1-dev libxcb-randr0-dev \
             libdbus-1-dev libpipewire-0.3-dev libwayland-dev libegl-dev libgbm-dev \
-            build-essential curl wget file libssl-dev libxdo-dev \
+            build-essential curl wget file libssl-dev libxdo-dev libxkbcommon-dev \
             libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
       - uses: actions/setup-node@v4
         with:
@@ -52,7 +52,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y pkg-config libclang-dev libxcb1-dev libxcb-randr0-dev \
             libdbus-1-dev libpipewire-0.3-dev libwayland-dev libegl-dev libgbm-dev \
-            build-essential curl wget file libssl-dev libxdo-dev \
+            build-essential curl wget file libssl-dev libxdo-dev libxkbcommon-dev \
             libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
       - uses: actions/setup-node@v4
         with:

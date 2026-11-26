@@ -1,4 +1,5 @@
-//! macOS Screen Recording permission. Other platforms need none.
+//! macOS Screen Recording and Accessibility permissions, and whether scrolling
+//! capture can run on this system.
 
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
@@ -48,6 +49,86 @@ fn explain_missing(app: &AppHandle) {
     }
 }
 
+/// `true` when scrolling capture can run. On macOS without Accessibility
+/// permission this shows a guided dialog (blocking; call off the main thread); on
+/// a Linux Wayland session it shows a toast. Either way it returns `false`.
+pub fn ensure_scrolling(app: &AppHandle) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        if accessibility_trusted() {
+            return true;
+        }
+        explain_accessibility_missing(app);
+        false
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let wayland = is_wayland(
+            std::env::var("XDG_SESSION_TYPE").ok().as_deref(),
+            std::env::var("WAYLAND_DISPLAY").ok().as_deref(),
+        );
+        if wayland {
+            tracing::info!("scrolling capture is not available on Wayland");
+            crate::flow::toast(app, WAYLAND_TEXT);
+        }
+        !wayland
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = app;
+        true
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub const WAYLAND_TEXT: &str = "Scrolling capture needs an X11 session. On Wayland, apps cannot \
+scroll other windows for you. Log in with an X11 (Xorg) session to use it.";
+
+/// A Wayland session, where synthetic input cannot reach other apps' windows.
+/// `XDG_SESSION_TYPE` decides; without it a set `WAYLAND_DISPLAY` does.
+#[cfg(any(target_os = "linux", test))]
+pub fn is_wayland(session_type: Option<&str>, wayland_display: Option<&str>) -> bool {
+    match session_type.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(kind) => kind.eq_ignore_ascii_case("wayland"),
+        None => wayland_display.is_some_and(|d| !d.trim().is_empty()),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn explain_accessibility_missing(app: &AppHandle) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    tracing::info!("accessibility permission missing");
+    let open = app
+        .dialog()
+        .message(
+            "Scrolling capture needs Accessibility permission, so SnapJaw can scroll the \
+             page for you.\n\n\
+             Open System Settings → Privacy & Security → Accessibility, turn SnapJaw on, \
+             then try again.",
+        )
+        .title("Accessibility permission")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "Open System Settings".into(),
+            "Cancel".into(),
+        ))
+        .blocking_show();
+    if open {
+        open_pane(PermissionKind::Accessibility);
+    }
+}
+
+/// Lists SnapJaw in the Accessibility pane; the first time macOS also shows its
+/// own prompt. `enigo` asks through `AXIsProcessTrustedWithOptions`.
+#[cfg(target_os = "macos")]
+fn request_accessibility() {
+    let settings = enigo::Settings {
+        open_prompt_to_get_permissions: true,
+        ..enigo::Settings::default()
+    };
+    let _ = enigo::Enigo::new(&settings);
+}
+
 /// What the settings and first-run windows show (spec §4 Permissions tab).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -55,7 +136,7 @@ pub struct PermissionStatus {
     /// `false` on Windows and Linux: nothing to grant.
     pub required: bool,
     pub screen_recording: bool,
-    /// Needed by scrolling capture (phase 3).
+    /// Needed by scrolling capture.
     pub accessibility: bool,
 }
 
@@ -101,9 +182,12 @@ pub fn pane_url(kind: PermissionKind) -> &'static str {
 pub fn open_pane(kind: PermissionKind) {
     #[cfg(target_os = "macos")]
     {
-        if kind == PermissionKind::ScreenRecording {
+        match kind {
             // Lists SnapJaw in the pane (the first time macOS also asks).
-            let _ = objc2_core_graphics::CGRequestScreenCaptureAccess();
+            PermissionKind::ScreenRecording => {
+                let _ = objc2_core_graphics::CGRequestScreenCaptureAccess();
+            }
+            PermissionKind::Accessibility => request_accessibility(),
         }
         let target = crate::reveal::Target::Url(pane_url(kind).to_string());
         if let Err(e) = crate::reveal::run(&target) {
@@ -140,5 +224,17 @@ mod tests {
         );
         #[cfg(not(target_os = "macos"))]
         assert!(!status().required);
+    }
+
+    #[test]
+    fn wayland_is_detected_from_the_session() {
+        assert!(is_wayland(Some("wayland"), None));
+        assert!(is_wayland(Some("Wayland"), Some("")));
+        assert!(!is_wayland(Some("x11"), Some("wayland-0")));
+        assert!(is_wayland(None, Some("wayland-0")));
+        assert!(is_wayland(Some(" "), Some("wayland-0")));
+        assert!(!is_wayland(None, None));
+        assert!(!is_wayland(None, Some("")));
+        assert!(WAYLAND_TEXT.contains("X11"));
     }
 }
