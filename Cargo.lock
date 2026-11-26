@@ -1449,6 +1449,8 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "image",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
  "rusqlite",
  "serde",
  "serde_json",

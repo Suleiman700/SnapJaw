@@ -4,7 +4,10 @@ use crate::error::{Error, Result};
 use crate::frames::{FrozenFrames, MonitorFrame};
 use crate::geometry::Rect;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(target_os = "macos")]
+pub mod macos;
+
+#[derive(Clone, PartialEq, Eq)]
 pub struct WindowInfo {
     pub id: u32,
     pub pid: u32,
@@ -16,6 +19,71 @@ pub struct WindowInfo {
     /// Higher = closer to the front.
     pub z: i32,
     pub minimized: bool,
+}
+
+/// Never prints the app name or title: they are private and must not reach logs.
+impl std::fmt::Debug for WindowInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WindowInfo")
+            .field("id", &self.id)
+            .field("pid", &self.pid)
+            .field("app_name", &"<redacted>")
+            .field("title", &"<redacted>")
+            .field("bounds", &self.bounds)
+            .field("z", &self.z)
+            .field("minimized", &self.minimized)
+            .finish()
+    }
+}
+
+/// One entry of the OS window list before filtering, front to back.
+#[derive(Clone, PartialEq)]
+pub struct RawWindow {
+    pub id: u32,
+    pub pid: u32,
+    /// Owning app's name; may be empty.
+    pub owner: String,
+    /// Window title; empty when the OS does not share it.
+    pub title: String,
+    /// Window level: 0 is a normal app window; menu bar, Dock and overlays are higher.
+    pub layer: i32,
+    pub alpha: f64,
+    /// Desktop coordinates (points on macOS).
+    pub bounds: Rect,
+}
+
+/// Owners whose layer-0 windows are system surfaces rather than app windows.
+const SYSTEM_OWNERS: [&str; 2] = ["Window Server", "Dock"];
+
+/// Keep normal app windows (layer 0, visible, not a system surface) from a
+/// front-to-back raw list. `z` counts down from the front, so `pickable_windows`
+/// keeps this order.
+pub fn normal_windows(raw: Vec<RawWindow>) -> Vec<WindowInfo> {
+    let count = raw.len() as i32;
+    raw.into_iter()
+        .enumerate()
+        .filter(|(_, w)| {
+            w.layer == 0 && w.alpha > 0.0 && !SYSTEM_OWNERS.contains(&w.owner.as_str())
+        })
+        .map(|(i, w)| WindowInfo {
+            id: w.id,
+            pid: w.pid,
+            app_name: w.owner,
+            title: w.title,
+            bounds: w.bounds,
+            z: count - i as i32,
+            minimized: false,
+        })
+        .collect()
+}
+
+/// App name of the frontmost window, skipping `exclude_pid` (SnapJaw itself).
+/// `windows` must be front to back (as returned by `pickable_windows`).
+pub fn frontmost_app(windows: &[WindowInfo], exclude_pid: Option<u32>) -> Option<&str> {
+    windows
+        .iter()
+        .find(|w| Some(w.pid) != exclude_pid && !w.app_name.is_empty())
+        .map(|w| w.app_name.as_str())
 }
 
 /// Source of screen pixels and window geometry. Faked in tests.
@@ -81,22 +149,32 @@ impl ScreenSource for XcapSource {
     }
 
     fn list_windows(&self) -> Result<Vec<WindowInfo>> {
-        let windows = xcap::Window::all().map_err(cap_err)?;
-        Ok(windows
-            .iter()
-            .filter_map(|w| {
-                Some(WindowInfo {
-                    id: w.id().ok()?,
-                    pid: w.pid().ok()?,
-                    app_name: w.app_name().unwrap_or_default(),
-                    title: w.title().unwrap_or_default(),
-                    bounds: Rect::new(w.x().ok()?, w.y().ok()?, w.width().ok()?, w.height().ok()?),
-                    z: w.z().ok()?,
-                    minimized: w.is_minimized().unwrap_or(false),
-                })
-            })
-            .collect())
+        os_windows()
     }
+}
+
+#[cfg(target_os = "macos")]
+fn os_windows() -> Result<Vec<WindowInfo>> {
+    macos::raw_windows().map(normal_windows)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn os_windows() -> Result<Vec<WindowInfo>> {
+    let windows = xcap::Window::all().map_err(cap_err)?;
+    Ok(windows
+        .iter()
+        .filter_map(|w| {
+            Some(WindowInfo {
+                id: w.id().ok()?,
+                pid: w.pid().ok()?,
+                app_name: w.app_name().unwrap_or_default(),
+                title: w.title().unwrap_or_default(),
+                bounds: Rect::new(w.x().ok()?, w.y().ok()?, w.width().ok()?, w.height().ok()?),
+                z: w.z().ok()?,
+                minimized: w.is_minimized().unwrap_or(false),
+            })
+        })
+        .collect())
 }
 
 #[cfg(test)]
@@ -143,5 +221,48 @@ mod tests {
         assert_eq!(window_at(&list, 60, 60).map(|w| w.id), Some(2));
         assert_eq!(window_at(&list, 10, 10).map(|w| w.id), Some(1));
         assert!(window_at(&list, 500, 500).is_none());
+    }
+
+    fn raw(id: u32, owner: &str, layer: i32, alpha: f64) -> RawWindow {
+        RawWindow {
+            id,
+            pid: id * 10,
+            owner: owner.into(),
+            title: String::new(),
+            layer,
+            alpha,
+            bounds: Rect::new(0, 0, 100, 100),
+        }
+    }
+
+    #[test]
+    fn normal_windows_drop_system_surfaces_and_keep_untitled_app_windows() {
+        let list = vec![
+            raw(1, "Window Server", 25, 1.0), // menu bar
+            raw(2, "Window Server", 0, 1.0),  // layer-0 system surface
+            raw(3, "Terminal", 0, 1.0),       // untitled app window: kept
+            raw(4, "Dock", 0, 1.0),
+            raw(5, "Notes", 0, 0.0), // fully transparent
+            raw(6, "Safari", 0, 1.0),
+            raw(7, "Control Center", 25, 1.0),
+        ];
+        let picked = pickable_windows(normal_windows(list), None);
+        let ids: Vec<u32> = picked.iter().map(|w| w.id).collect();
+        assert_eq!(ids, vec![3, 6], "front to back, system surfaces dropped");
+        assert_eq!(frontmost_app(&picked, None), Some("Terminal"));
+        assert_eq!(frontmost_app(&picked, Some(30)), Some("Safari"));
+    }
+
+    #[test]
+    fn debug_output_redacts_names() {
+        let mut w = win(1, 1, Rect::new(0, 0, 10, 10), 1, false);
+        w.app_name = "SecretApp".into();
+        w.title = "Bank statement".into();
+        let text = format!("{w:?}");
+        assert!(
+            !text.contains("SecretApp") && !text.contains("Bank"),
+            "{text}"
+        );
+        assert!(text.contains("<redacted>"));
     }
 }
