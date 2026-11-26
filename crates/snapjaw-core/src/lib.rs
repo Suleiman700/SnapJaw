@@ -11,6 +11,7 @@ pub mod hotkeys;
 pub mod mode;
 pub mod output;
 pub mod settings;
+pub mod stitch;
 
 pub use capture::{ScreenSource, WindowInfo, XcapSource};
 pub use compose::{GapFill, MultiLayout, OutputResolution};
@@ -26,3 +27,4 @@ pub use hotkeys::{AfterCapture, HotkeyAction, HotkeyBinding};
 pub use mode::CaptureMode;
 pub use output::{EncodeOptions, ImageFormat};
 pub use settings::{Settings, SettingsStore};
+pub use stitch::{StitchOptions, Stitcher};
