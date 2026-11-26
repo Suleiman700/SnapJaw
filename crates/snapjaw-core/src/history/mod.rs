@@ -1,7 +1,8 @@
 //! Capture history: image files on disk + SQLite index with FTS5 search.
 //!
 //! Layout under the chosen root: `history.db` plus `MM-YYYY/<stem>.png` and
-//! `MM-YYYY/<stem>.thumb.png` (month from `created_at`, UTC; `<stem>` is the
+//! `MM-YYYY/<stem>.thumb.png` (month from `created_at` in local time, matching the
+//! local-time stamps in file names; `<stem>` is the
 //! caller's file name, numbered `(2)`, `(3)` on collision, or the id if unusable). The root is restricted
 //! to the current user only when this module creates it; folders the user picked
 //! and their permissions are never changed. Month folders created here are
@@ -12,11 +13,20 @@ pub use purge::{PurgePolicy, PurgeReport};
 
 use crate::error::{Error, Result};
 use crate::mode::CaptureMode;
-use chrono::{DateTime, Datelike};
+use chrono::{DateTime, Datelike, Local};
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
-use std::fs;
+use std::fs::{self, File, OpenOptions};
+use std::io::{ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
+
+/// Schema version stored in `PRAGMA user_version`.
+const SCHEMA_VERSION: i32 = 1;
+/// How long a write waits for another connection's lock before failing.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+/// Highest `(N)` suffix tried before giving up.
+const MAX_NAME_ATTEMPTS: u32 = 10_000;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS captures (
@@ -47,13 +57,12 @@ CREATE TRIGGER IF NOT EXISTS captures_au AFTER UPDATE OF ocr_text, notes ON capt
     INSERT INTO captures_fts(captures_fts, rowid, ocr_text, notes) VALUES ('delete', old.id, old.ocr_text, old.notes);
     INSERT INTO captures_fts(rowid, ocr_text, notes) VALUES (new.id, new.ocr_text, new.notes);
 END;
-PRAGMA user_version = 1;
 ";
 
 const COLUMNS: &str = "c.id, c.created_at, c.mode, c.width, c.height, c.image_path, c.thumb_path, \
                        c.annotations, c.notes, c.ocr_text, c.starred, c.size_bytes, c.app";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct CaptureRecord {
     pub id: i64,
     /// Unix milliseconds.
@@ -71,6 +80,22 @@ pub struct CaptureRecord {
     pub size_bytes: u64,
     /// Raw name of the captured app, for display.
     pub app: Option<String>,
+}
+
+/// Never prints paths, notes, OCR text, annotations or the app name: they are
+/// private and must not reach logs.
+impl std::fmt::Debug for CaptureRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CaptureRecord")
+            .field("id", &self.id)
+            .field("created_at", &self.created_at)
+            .field("mode", &self.mode)
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("starred", &self.starred)
+            .field("size_bytes", &self.size_bytes)
+            .finish_non_exhaustive()
+    }
 }
 
 pub struct NewCapture<'a> {
@@ -133,7 +158,13 @@ impl HistoryStore {
         let db_path = root.join("history.db");
         let conn = Connection::open(&db_path)?;
         restrict_file_to_user(&db_path)?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
+        let version: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version > SCHEMA_VERSION {
+            return Err(Error::HistoryTooNew(version));
+        }
         conn.execute_batch(SCHEMA)?;
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self {
             conn,
             root: root.to_path_buf(),
@@ -145,10 +176,8 @@ impl HistoryStore {
     }
 
     pub fn insert(&mut self, new: NewCapture<'_>) -> Result<CaptureRecord> {
-        let when = DateTime::from_timestamp_millis(new.created_at)
-            .ok_or(Error::InvalidTimestamp(new.created_at))?;
-        // Month folder `MM-YYYY` (UTC). Only a folder created here is restricted to the user.
-        let rel_dir = PathBuf::from(format!("{:02}-{:04}", when.month(), when.year()));
+        // Only a month folder created here is restricted to the user.
+        let rel_dir = PathBuf::from(month_folder(new.created_at)?);
         let month_dir = self.root.join(&rel_dir);
         create_owned_dir(&month_dir)?;
         let size = (new.image_png.len() + new.thumb_png.len()) as i64;
@@ -165,16 +194,11 @@ impl HistoryStore {
         } else {
             id.to_string()
         };
-        let (image_rel, thumb_rel) = free_names(&self.root, &rel_dir, &stem);
+        // On error `tx` is dropped, which rolls the row back.
+        let (image_rel, thumb_rel) =
+            create_pair(&self.root, &rel_dir, &stem, new.image_png, new.thumb_png)?;
         let image_abs = self.root.join(&image_rel);
         let thumb_abs = self.root.join(&thumb_rel);
-        let written = fs::write(&image_abs, new.image_png)
-            .and_then(|()| fs::write(&thumb_abs, new.thumb_png));
-        if let Err(e) = written {
-            remove_quietly(&image_abs);
-            remove_quietly(&thumb_abs);
-            return Err(e.into()); // dropping `tx` rolls the row back
-        }
         if let Err(e) = link_paths(tx, id, &image_rel, &thumb_rel) {
             // The row was rolled back with `tx`; do not leave the files orphaned.
             remove_quietly(&image_abs);
@@ -322,22 +346,73 @@ fn stem_is_safe(stem: &str) -> bool {
         && !crate::filename::is_windows_reserved(stem)
 }
 
-/// First `<stem>[ (N)].png` / `.thumb.png` pair where neither file exists yet.
-fn free_names(root: &Path, rel_dir: &Path, stem: &str) -> (PathBuf, PathBuf) {
-    (1u32..)
-        .map(|i| {
-            let name = if i == 1 {
-                stem.to_string()
-            } else {
-                format!("{stem} ({i})")
-            };
-            (
-                rel_dir.join(format!("{name}.png")),
-                rel_dir.join(format!("{name}.thumb.png")),
-            )
-        })
-        .find(|(img, th)| !root.join(img).exists() && !root.join(th).exists())
-        .expect("unbounded range always finds a free name")
+/// `MM-YYYY` folder name for a capture time, in local time like the file-name stamps.
+fn month_folder(created_at_ms: i64) -> Result<String> {
+    let when = DateTime::from_timestamp_millis(created_at_ms)
+        .ok_or(Error::InvalidTimestamp(created_at_ms))?
+        .with_timezone(&Local);
+    Ok(format!("{:02}-{:04}", when.month(), when.year()))
+}
+
+/// Creates and fills the first free `<stem>[ (N)].png` / `.thumb.png` pair, using
+/// `create_new` so an existing file is never overwritten. Returns relative paths.
+fn create_pair(
+    root: &Path,
+    rel_dir: &Path,
+    stem: &str,
+    image: &[u8],
+    thumb: &[u8],
+) -> Result<(PathBuf, PathBuf)> {
+    for i in 1..=MAX_NAME_ATTEMPTS {
+        let name = if i == 1 {
+            stem.to_string()
+        } else {
+            format!("{stem} ({i})")
+        };
+        let image_rel = rel_dir.join(format!("{name}.png"));
+        let thumb_rel = rel_dir.join(format!("{name}.thumb.png"));
+        let image_abs = root.join(&image_rel);
+        let thumb_abs = root.join(&thumb_rel);
+        let Some(mut image_file) = create_new(&image_abs)? else {
+            continue;
+        };
+        let mut thumb_file = match create_new(&thumb_abs) {
+            Ok(Some(f)) => f,
+            Ok(None) => {
+                drop(image_file);
+                remove_quietly(&image_abs);
+                continue;
+            }
+            Err(e) => {
+                drop(image_file);
+                remove_quietly(&image_abs);
+                return Err(e);
+            }
+        };
+        let written = image_file
+            .write_all(image)
+            .and_then(|()| thumb_file.write_all(thumb));
+        if let Err(e) = written {
+            drop((image_file, thumb_file));
+            remove_quietly(&image_abs);
+            remove_quietly(&thumb_abs);
+            return Err(e.into());
+        }
+        return Ok((image_rel, thumb_rel));
+    }
+    Err(Error::Io(std::io::Error::new(
+        ErrorKind::AlreadyExists,
+        "no free file name",
+    )))
+}
+
+/// `Ok(None)` when the file already exists.
+fn create_new(path: &Path) -> Result<Option<File>> {
+    match OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(f) => Ok(Some(f)),
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Writes the stored paths and commits. On any error the transaction is dropped (rolled back).
@@ -505,6 +580,64 @@ pub(crate) mod tests {
             app: None,
         })
         .unwrap()
+    }
+
+    #[test]
+    fn month_folder_uses_local_time() {
+        // 2026-11-30 23:30 UTC: November in UTC, December east of UTC+0:30.
+        let at = T + 4 * DAY + 11 * 3_600_000 + 30 * 60_000;
+        let local = DateTime::from_timestamp_millis(at)
+            .unwrap()
+            .with_timezone(&Local)
+            .format("%m-%Y")
+            .to_string();
+        assert_eq!(month_folder(at).unwrap(), local);
+        assert!(matches!(
+            month_folder(i64::MAX),
+            Err(Error::InvalidTimestamp(_))
+        ));
+    }
+
+    #[test]
+    fn newer_schema_is_refused_and_left_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("history");
+        drop(HistoryStore::open(&root).unwrap());
+        let conn = rusqlite::Connection::open(root.join("history.db")).unwrap();
+        conn.pragma_update(None, "user_version", 99).unwrap();
+        drop(conn);
+        assert!(matches!(
+            HistoryStore::open(&root),
+            Err(Error::HistoryTooNew(99))
+        ));
+        let conn = rusqlite::Connection::open(root.join("history.db")).unwrap();
+        let v: i32 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, 99);
+    }
+
+    #[test]
+    fn fresh_database_gets_schema_version() {
+        let (_d, s) = store();
+        let conn = rusqlite::Connection::open(s.root().join("history.db")).unwrap();
+        let v: i32 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn record_debug_hides_private_fields() {
+        let (_d, mut s) = store();
+        let mut r = add(&mut s, T, CaptureMode::Region);
+        r.notes = "my password".into();
+        let text = format!("{r:?}");
+        assert!(
+            !text.contains("password") && !text.contains("Test App"),
+            "{text}"
+        );
+        assert!(!text.contains("shot"), "{text}");
     }
 
     #[test]

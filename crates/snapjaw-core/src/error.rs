@@ -21,6 +21,8 @@ pub enum Error {
     InvalidTimestamp(i64),
     #[error("screen capture failed: {0}")]
     Capture(String),
+    #[error("history database version {0} is newer than this app supports")]
+    HistoryTooNew(i32),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

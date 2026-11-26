@@ -1,8 +1,14 @@
-use crate::error::Result;
+use crate::error::{Error, Result};
 use image::codecs::png::{CompressionType, FilterType as PngFilter};
 use image::codecs::{jpeg::JpegEncoder, png::PngEncoder, webp::WebPEncoder};
 use image::{ExtendedColorType, ImageEncoder, Rgb, RgbImage, RgbaImage, imageops};
 use serde::{Deserialize, Serialize};
+use std::fs::{self, OpenOptions};
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
+
+/// Highest `(N)` suffix tried before giving up.
+const MAX_NAME_ATTEMPTS: u32 = 10_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -104,6 +110,35 @@ pub fn thumbnail(img: &RgbaImage, max_side: u32) -> RgbaImage {
     imageops::thumbnail(img, tw, th)
 }
 
+/// Write `bytes` to `dir/stem.ext`, or `dir/stem (N).ext` with the first free N ≥ 2,
+/// and return the path. Files are opened with `create_new`, so an existing file is
+/// never overwritten, even one that appears between attempts. The data is flushed
+/// to disk; a partly written file is removed.
+pub fn write_new_file(dir: &Path, stem: &str, ext: &str, bytes: &[u8]) -> Result<PathBuf> {
+    for i in 1..=MAX_NAME_ATTEMPTS {
+        let path = if i == 1 {
+            dir.join(format!("{stem}.{ext}"))
+        } else {
+            dir.join(format!("{stem} ({i}).{ext}"))
+        };
+        let mut file = match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.into()),
+        };
+        if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+            drop(file);
+            let _ = fs::remove_file(&path);
+            return Err(e.into());
+        }
+        return Ok(path);
+    }
+    Err(Error::Io(std::io::Error::new(
+        ErrorKind::AlreadyExists,
+        "no free file name",
+    )))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,6 +231,27 @@ mod tests {
             ..EncodeOptions::default()
         };
         assert!(!encode(&img, &o).unwrap().is_empty());
+    }
+
+    #[test]
+    fn write_new_file_never_overwrites() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = write_new_file(dir.path(), "shot", "png", b"one").unwrap();
+        let b = write_new_file(dir.path(), "shot", "png", b"two").unwrap();
+        assert_eq!(a, dir.path().join("shot.png"));
+        assert_eq!(b, dir.path().join("shot (2).png"));
+        assert_eq!(std::fs::read(&a).unwrap(), b"one");
+        assert_eq!(std::fs::read(&b).unwrap(), b"two");
+    }
+
+    #[test]
+    fn write_new_file_reports_missing_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("gone");
+        assert!(matches!(
+            write_new_file(&missing, "shot", "png", b"x"),
+            Err(Error::Io(_))
+        ));
     }
 
     #[test]

@@ -2,7 +2,6 @@ use crate::mode::CaptureMode;
 use chrono::NaiveDateTime;
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -60,7 +59,10 @@ pub fn expand_pattern(pattern: &str, ctx: &NameContext<'_>) -> String {
     if capped.is_empty() {
         FALLBACK.to_string()
     } else if capped.starts_with('.') || is_windows_reserved(capped) {
-        format!("_{capped}")
+        // Keep room for the `_` so the stem stays within MAX_STEM_BYTES; history
+        // rejects longer stems, and saved and history names must stay identical.
+        let shorter = trim_to_bytes(capped, MAX_STEM_BYTES - 1).trim_end_matches(['.', ' ']);
+        format!("_{shorter}")
     } else {
         capped.to_string()
     }
@@ -143,18 +145,6 @@ pub fn random_digits(count: usize) -> String {
         round += 1;
     }
     out
-}
-
-/// `dir/stem.ext`, or `dir/stem (N).ext` with the first free N ≥ 2.
-pub fn unique_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
-    let first = dir.join(format!("{stem}.{ext}"));
-    if !first.exists() {
-        return first;
-    }
-    (2u32..)
-        .map(|i| dir.join(format!("{stem} ({i}).{ext}")))
-        .find(|p| !p.exists())
-        .expect("unbounded range always finds a free name")
 }
 
 #[cfg(test)]
@@ -249,6 +239,16 @@ mod tests {
     }
 
     #[test]
+    fn prefixed_long_stem_stays_within_limit() {
+        let out = expand(&format!(".{}", "a".repeat(300)));
+        assert_eq!(out.len(), MAX_STEM_BYTES);
+        assert!(out.starts_with("_.a"));
+        let out = expand(&format!("nul.{}", "b".repeat(300)));
+        assert_eq!(out.len(), MAX_STEM_BYTES);
+        assert!(out.starts_with("_nul.b"));
+    }
+
+    #[test]
     fn leading_dot_gets_prefix() {
         assert_eq!(expand(".hidden"), "_.hidden");
     }
@@ -280,17 +280,5 @@ mod tests {
         assert_eq!(random_digits(0), "");
         let all: Vec<String> = (0..20).map(|_| random_digits(6)).collect();
         assert!(all.iter().any(|x| x != &all[0]));
-    }
-
-    #[test]
-    fn unique_path_adds_counter() {
-        let dir = tempfile::tempdir().unwrap();
-        let first = unique_path(dir.path(), "shot", "png");
-        assert_eq!(first, dir.path().join("shot.png"));
-        std::fs::write(&first, b"x").unwrap();
-        assert_eq!(
-            unique_path(dir.path(), "shot", "png"),
-            dir.path().join("shot (2).png")
-        );
     }
 }
