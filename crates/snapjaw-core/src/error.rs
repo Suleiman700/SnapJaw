@@ -13,6 +13,12 @@ pub enum Error {
     Json(#[from] serde_json::Error),
     #[error("invalid hotkey `{0}`: {1}")]
     InvalidAccelerator(String, &'static str),
+    #[error("database error: {0}")]
+    Db(#[from] rusqlite::Error),
+    #[error("capture {0} not found")]
+    NotFound(i64),
+    #[error("invalid timestamp {0}")]
+    InvalidTimestamp(i64),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

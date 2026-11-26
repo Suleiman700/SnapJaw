@@ -1,0 +1,479 @@
+//! Capture history: image files on disk + SQLite index with FTS5 search.
+
+use crate::error::{Error, Result};
+use crate::mode::CaptureMode;
+use chrono::{DateTime, Datelike};
+use rusqlite::types::Value;
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS captures (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at  INTEGER NOT NULL,
+    mode        TEXT    NOT NULL,
+    width       INTEGER NOT NULL,
+    height      INTEGER NOT NULL,
+    image_path  TEXT    NOT NULL,
+    thumb_path  TEXT    NOT NULL,
+    annotations TEXT,
+    notes       TEXT    NOT NULL DEFAULT '',
+    ocr_text    TEXT    NOT NULL DEFAULT '',
+    starred     INTEGER NOT NULL DEFAULT 0,
+    size_bytes  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS captures_created ON captures(created_at);
+CREATE VIRTUAL TABLE IF NOT EXISTS captures_fts
+    USING fts5(ocr_text, notes, content='captures', content_rowid='id');
+CREATE TRIGGER IF NOT EXISTS captures_ai AFTER INSERT ON captures BEGIN
+    INSERT INTO captures_fts(rowid, ocr_text, notes) VALUES (new.id, new.ocr_text, new.notes);
+END;
+CREATE TRIGGER IF NOT EXISTS captures_ad AFTER DELETE ON captures BEGIN
+    INSERT INTO captures_fts(captures_fts, rowid, ocr_text, notes) VALUES ('delete', old.id, old.ocr_text, old.notes);
+END;
+CREATE TRIGGER IF NOT EXISTS captures_au AFTER UPDATE OF ocr_text, notes ON captures BEGIN
+    INSERT INTO captures_fts(captures_fts, rowid, ocr_text, notes) VALUES ('delete', old.id, old.ocr_text, old.notes);
+    INSERT INTO captures_fts(rowid, ocr_text, notes) VALUES (new.id, new.ocr_text, new.notes);
+END;
+PRAGMA user_version = 1;
+";
+
+const COLUMNS: &str = "c.id, c.created_at, c.mode, c.width, c.height, c.image_path, c.thumb_path, \
+                       c.annotations, c.notes, c.ocr_text, c.starred, c.size_bytes";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptureRecord {
+    pub id: i64,
+    /// Unix milliseconds.
+    pub created_at: i64,
+    pub mode: CaptureMode,
+    pub width: u32,
+    pub height: u32,
+    pub image_path: PathBuf,
+    pub thumb_path: PathBuf,
+    /// Editor's vector document (JSON), for re-editing.
+    pub annotations: Option<String>,
+    pub notes: String,
+    pub ocr_text: String,
+    pub starred: bool,
+    pub size_bytes: u64,
+}
+
+pub struct NewCapture<'a> {
+    pub created_at: i64,
+    pub mode: CaptureMode,
+    pub width: u32,
+    pub height: u32,
+    pub image_png: &'a [u8],
+    pub thumb_png: &'a [u8],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListFilter {
+    /// Free text; every word must prefix-match OCR text or notes.
+    pub query: Option<String>,
+    pub mode: Option<CaptureMode>,
+    pub starred_only: bool,
+    /// Inclusive lower bound, unix ms.
+    pub from_ms: Option<i64>,
+    /// Exclusive upper bound, unix ms.
+    pub to_ms: Option<i64>,
+    pub limit: u32,
+    pub offset: u32,
+}
+
+impl Default for ListFilter {
+    fn default() -> Self {
+        Self {
+            query: None,
+            mode: None,
+            starred_only: false,
+            from_ms: None,
+            to_ms: None,
+            limit: 200,
+            offset: 0,
+        }
+    }
+}
+
+pub struct HistoryStore {
+    conn: Connection,
+    root: PathBuf,
+}
+
+impl HistoryStore {
+    /// Open (or create) the history at `root`, restricted to the current user.
+    pub fn open(root: &Path) -> Result<Self> {
+        fs::create_dir_all(root)?;
+        restrict_to_user(root)?;
+        let conn = Connection::open(root.join("history.db"))?;
+        conn.execute_batch(SCHEMA)?;
+        Ok(Self {
+            conn,
+            root: root.to_path_buf(),
+        })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn insert(&mut self, new: NewCapture<'_>) -> Result<CaptureRecord> {
+        let when = DateTime::from_timestamp_millis(new.created_at)
+            .ok_or(Error::InvalidTimestamp(new.created_at))?;
+        let rel_dir =
+            PathBuf::from(format!("{:04}", when.year())).join(format!("{:02}", when.month()));
+        fs::create_dir_all(self.root.join(&rel_dir))?;
+        let size = (new.image_png.len() + new.thumb_png.len()) as i64;
+
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO captures (created_at, mode, width, height, image_path, thumb_path, size_bytes)
+             VALUES (?1, ?2, ?3, ?4, '', '', ?5)",
+            params![new.created_at, new.mode.as_str(), new.width, new.height, size],
+        )?;
+        let id = tx.last_insert_rowid();
+        let image_rel = rel_dir.join(format!("{id}.png"));
+        let thumb_rel = rel_dir.join(format!("{id}.thumb.png"));
+        let written = fs::write(self.root.join(&image_rel), new.image_png)
+            .and_then(|()| fs::write(self.root.join(&thumb_rel), new.thumb_png));
+        if let Err(e) = written {
+            remove_quietly(&self.root.join(&image_rel));
+            remove_quietly(&self.root.join(&thumb_rel));
+            return Err(e.into()); // dropping `tx` rolls the row back
+        }
+        tx.execute(
+            "UPDATE captures SET image_path = ?1, thumb_path = ?2 WHERE id = ?3",
+            params![to_db_path(&image_rel), to_db_path(&thumb_rel), id],
+        )?;
+        tx.commit()?;
+        self.get(id)?.ok_or(Error::NotFound(id))
+    }
+
+    pub fn get(&self, id: i64) -> Result<Option<CaptureRecord>> {
+        let sql = format!("SELECT {COLUMNS} FROM captures c WHERE c.id = ?1");
+        Ok(self
+            .conn
+            .query_row(&sql, [id], |row| record_from_row(&self.root, row))
+            .optional()?)
+    }
+
+    pub fn list(&self, filter: &ListFilter) -> Result<Vec<CaptureRecord>> {
+        let mut sql = format!("SELECT {COLUMNS} FROM captures c");
+        let mut clauses: Vec<&str> = Vec::new();
+        let mut args: Vec<Value> = Vec::new();
+        if let Some(q) = filter.query.as_deref().and_then(fts_query) {
+            sql.push_str(" JOIN captures_fts ON captures_fts.rowid = c.id");
+            clauses.push("captures_fts MATCH ?");
+            args.push(Value::Text(q));
+        }
+        if let Some(mode) = filter.mode {
+            clauses.push("c.mode = ?");
+            args.push(Value::Text(mode.as_str().into()));
+        }
+        if filter.starred_only {
+            clauses.push("c.starred = 1");
+        }
+        if let Some(from) = filter.from_ms {
+            clauses.push("c.created_at >= ?");
+            args.push(Value::Integer(from));
+        }
+        if let Some(to) = filter.to_ms {
+            clauses.push("c.created_at < ?");
+            args.push(Value::Integer(to));
+        }
+        if !clauses.is_empty() {
+            sql.push_str(" WHERE ");
+            sql.push_str(&clauses.join(" AND "));
+        }
+        sql.push_str(" ORDER BY c.created_at DESC, c.id DESC LIMIT ? OFFSET ?");
+        args.push(Value::Integer(filter.limit.into()));
+        args.push(Value::Integer(filter.offset.into()));
+
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(args), |row| {
+            record_from_row(&self.root, row)
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn set_notes(&self, id: i64, notes: &str) -> Result<()> {
+        self.update(
+            id,
+            "UPDATE captures SET notes = ?1 WHERE id = ?2",
+            Value::Text(notes.into()),
+        )
+    }
+
+    pub fn set_ocr_text(&self, id: i64, text: &str) -> Result<()> {
+        self.update(
+            id,
+            "UPDATE captures SET ocr_text = ?1 WHERE id = ?2",
+            Value::Text(text.into()),
+        )
+    }
+
+    pub fn set_annotations(&self, id: i64, json: Option<&str>) -> Result<()> {
+        let value = json.map_or(Value::Null, |j| Value::Text(j.into()));
+        self.update(
+            id,
+            "UPDATE captures SET annotations = ?1 WHERE id = ?2",
+            value,
+        )
+    }
+
+    pub fn set_starred(&self, id: i64, starred: bool) -> Result<()> {
+        self.update(
+            id,
+            "UPDATE captures SET starred = ?1 WHERE id = ?2",
+            Value::Integer(starred.into()),
+        )
+    }
+
+    /// Delete the row and its files. Returns the bytes freed.
+    pub fn delete(&self, id: i64) -> Result<u64> {
+        let record = self.get(id)?.ok_or(Error::NotFound(id))?;
+        self.conn
+            .execute("DELETE FROM captures WHERE id = ?1", [id])?;
+        remove_quietly(&record.image_path);
+        remove_quietly(&record.thumb_path);
+        Ok(record.size_bytes)
+    }
+
+    pub fn total_size(&self) -> Result<u64> {
+        let total: i64 = self.conn.query_row(
+            "SELECT COALESCE(SUM(size_bytes), 0) FROM captures",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(total as u64)
+    }
+
+    fn update(&self, id: i64, sql: &str, value: Value) -> Result<()> {
+        match self.conn.execute(sql, params![value, id])? {
+            0 => Err(Error::NotFound(id)),
+            _ => Ok(()),
+        }
+    }
+}
+
+fn record_from_row(root: &Path, row: &rusqlite::Row<'_>) -> rusqlite::Result<CaptureRecord> {
+    let mode: String = row.get(2)?;
+    let image: String = row.get(5)?;
+    let thumb: String = row.get(6)?;
+    Ok(CaptureRecord {
+        id: row.get(0)?,
+        created_at: row.get(1)?,
+        mode: CaptureMode::parse(&mode).unwrap_or(CaptureMode::Region),
+        width: row.get(3)?,
+        height: row.get(4)?,
+        image_path: root.join(image),
+        thumb_path: root.join(thumb),
+        annotations: row.get(7)?,
+        notes: row.get(8)?,
+        ocr_text: row.get(9)?,
+        starred: row.get::<_, i64>(10)? != 0,
+        size_bytes: row.get::<_, i64>(11)? as u64,
+    })
+}
+
+/// Free text → safe FTS5 query: each word is quoted and prefix-matched; all must match.
+fn fts_query(input: &str) -> Option<String> {
+    let terms: Vec<String> = input
+        .split_whitespace()
+        .map(|w| format!("\"{}\"*", w.replace('"', "\"\"")))
+        .collect();
+    (!terms.is_empty()).then(|| terms.join(" "))
+}
+
+fn to_db_path(rel: &Path) -> String {
+    rel.to_string_lossy().replace('\\', "/")
+}
+
+fn remove_quietly(path: &Path) {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            tracing::warn!(error = %e, "could not remove history file");
+        }
+        _ => {}
+    }
+}
+
+#[cfg(unix)]
+fn restrict_to_user(dir: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn restrict_to_user(_dir: &Path) -> Result<()> {
+    // Windows: the per-user AppData directory's ACL already limits access.
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// 2026-11-26 12:00:00 UTC.
+    pub(crate) const T: i64 = 1_795_694_400_000;
+    pub(crate) const DAY: i64 = 86_400_000;
+
+    pub(crate) fn store() -> (tempfile::TempDir, HistoryStore) {
+        let dir = tempfile::tempdir().unwrap();
+        let s = HistoryStore::open(&dir.path().join("history")).unwrap();
+        (dir, s)
+    }
+
+    /// Inserts a capture whose files total 5 bytes.
+    pub(crate) fn add(s: &mut HistoryStore, at: i64, mode: CaptureMode) -> CaptureRecord {
+        s.insert(NewCapture {
+            created_at: at,
+            mode,
+            width: 4,
+            height: 3,
+            image_png: b"img",
+            thumb_png: b"th",
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn insert_writes_files_and_record() {
+        let (_d, mut s) = store();
+        let r = add(&mut s, T, CaptureMode::Region);
+        assert!(r.image_path.ends_with(format!("2026/11/{}.png", r.id)));
+        assert!(
+            r.thumb_path
+                .ends_with(format!("2026/11/{}.thumb.png", r.id))
+        );
+        assert_eq!(std::fs::read(&r.image_path).unwrap(), b"img");
+        assert_eq!(r.size_bytes, 5);
+        assert_eq!((r.width, r.height, r.mode), (4, 3, CaptureMode::Region));
+        assert_eq!(s.get(r.id).unwrap(), Some(r));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn root_is_user_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_d, s) = store();
+        let mode = std::fs::metadata(s.root()).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+
+    #[test]
+    fn list_orders_newest_first_and_filters() {
+        let (_d, mut s) = store();
+        let a = add(&mut s, T - 2 * DAY, CaptureMode::Region);
+        let b = add(&mut s, T - DAY, CaptureMode::Window);
+        let c = add(&mut s, T, CaptureMode::Region);
+        let ids = |f: &ListFilter| s.list(f).unwrap().iter().map(|r| r.id).collect::<Vec<_>>();
+        assert_eq!(ids(&ListFilter::default()), vec![c.id, b.id, a.id]);
+        assert_eq!(
+            ids(&ListFilter {
+                mode: Some(CaptureMode::Region),
+                ..Default::default()
+            }),
+            vec![c.id, a.id]
+        );
+        s.set_starred(b.id, true).unwrap();
+        assert_eq!(
+            ids(&ListFilter {
+                starred_only: true,
+                ..Default::default()
+            }),
+            vec![b.id]
+        );
+        assert_eq!(
+            ids(&ListFilter {
+                from_ms: Some(T - DAY),
+                to_ms: Some(T),
+                ..Default::default()
+            }),
+            vec![b.id]
+        );
+        assert_eq!(
+            ids(&ListFilter {
+                limit: 1,
+                offset: 1,
+                ..Default::default()
+            }),
+            vec![b.id]
+        );
+    }
+
+    #[test]
+    fn search_matches_ocr_and_notes_by_prefix() {
+        let (_d, mut s) = store();
+        let a = add(&mut s, T, CaptureMode::Region);
+        let b = add(&mut s, T + 1, CaptureMode::Region);
+        s.set_ocr_text(a.id, "Invoice 4471 total due").unwrap();
+        s.set_notes(b.id, "Bug report for checkout page").unwrap();
+        let find = |q: &str| {
+            s.list(&ListFilter {
+                query: Some(q.into()),
+                ..Default::default()
+            })
+            .unwrap()
+            .iter()
+            .map(|r| r.id)
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(find("invoice"), vec![a.id]);
+        assert_eq!(find("invo 44"), vec![a.id]);
+        assert_eq!(find("checkout"), vec![b.id]);
+        assert!(find("missing").is_empty());
+        assert_eq!(find("   ").len(), 2);
+        assert!(find(r#"he said "hi" OR"#).is_empty());
+        s.set_ocr_text(a.id, "something else").unwrap();
+        assert!(find("invoice").is_empty());
+    }
+
+    #[test]
+    fn updates_on_unknown_id_fail() {
+        let (_d, s) = store();
+        assert!(matches!(s.set_notes(99, "x"), Err(Error::NotFound(99))));
+        assert!(matches!(s.set_starred(99, true), Err(Error::NotFound(99))));
+        assert!(matches!(s.delete(99), Err(Error::NotFound(99))));
+    }
+
+    #[test]
+    fn annotations_round_trip() {
+        let (_d, mut s) = store();
+        let r = add(&mut s, T, CaptureMode::Region);
+        s.set_annotations(r.id, Some(r#"{"shapes":[]}"#)).unwrap();
+        assert_eq!(
+            s.get(r.id).unwrap().unwrap().annotations.as_deref(),
+            Some(r#"{"shapes":[]}"#)
+        );
+        s.set_annotations(r.id, None).unwrap();
+        assert_eq!(s.get(r.id).unwrap().unwrap().annotations, None);
+    }
+
+    #[test]
+    fn delete_removes_row_and_files_and_updates_total() {
+        let (_d, mut s) = store();
+        let a = add(&mut s, T, CaptureMode::Region);
+        add(&mut s, T + 1, CaptureMode::Region);
+        assert_eq!(s.total_size().unwrap(), 10);
+        assert_eq!(s.delete(a.id).unwrap(), 5);
+        assert!(s.get(a.id).unwrap().is_none());
+        assert!(!a.image_path.exists() && !a.thumb_path.exists());
+        assert_eq!(s.total_size().unwrap(), 5);
+    }
+
+    #[test]
+    fn reopen_keeps_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("history");
+        let id = {
+            let mut s = HistoryStore::open(&root).unwrap();
+            add(&mut s, T, CaptureMode::Multi).id
+        };
+        let s = HistoryStore::open(&root).unwrap();
+        assert_eq!(s.get(id).unwrap().unwrap().mode, CaptureMode::Multi);
+    }
+}

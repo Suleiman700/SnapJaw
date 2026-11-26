@@ -5,6 +5,7 @@ pub mod error;
 pub mod filename;
 pub mod frames;
 pub mod geometry;
+pub mod history;
 pub mod hotkeys;
 pub mod mode;
 pub mod output;

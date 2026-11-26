@@ -12,6 +12,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 serde_json = "1"
 tracing = "0.1"
+rusqlite = { version = "0.43", features = ["bundled"] }
 
 [dev-dependencies]
 tempfile = "3"
