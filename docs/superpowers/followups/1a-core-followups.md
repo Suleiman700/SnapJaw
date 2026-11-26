@@ -46,5 +46,5 @@ These come from the final whole-branch review of `feat/core-library` (2026-11-26
 
 - Three monitors: a built-in Retina display (1728×1117 points, scale 2.0) and two 1080p screens (scale 1.0), one at negative x. Bounds and scales are correct.
 - The all-screens image is 11136×2234. That is correct: the output uses the highest scale (2.0), so the 1080p screens are upscaled.
-- **The grab took 779 ms in a debug build.** The target is under 150 ms. Re-measure with `--release`. If it is still slow, capture monitors in parallel and collect metadata first.
+- **The grab took 779 ms in a debug build and 306 ms in release (3 monitors, sequential), about 100 ms per monitor.** The target is under 150 ms. In 1b: capture monitors in parallel threads with metadata collected first, measure again, and if needed look at xcap's macOS capture path (or ScreenCaptureKit directly).
 - **Window picking is wrong on macOS.** Only 2 pickable windows were found, and the frontmost app was "Window Server" (menu bar/system surfaces). Normal app windows are missing. Investigate in 1b: either xcap getters fail for most windows and `list_windows` drops them via `.ok()?`, or system-owned windows need filtering (e.g. by layer or owner). The window-capture mode and the `{app}` name both depend on this fix.
