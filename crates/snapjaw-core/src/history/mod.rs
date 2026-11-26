@@ -7,6 +7,9 @@
 //! and their permissions are never changed. Month folders created here are
 //! restricted to the current user.
 
+mod purge;
+pub use purge::{PurgePolicy, PurgeReport};
+
 use crate::error::{Error, Result};
 use crate::mode::CaptureMode;
 use chrono::{DateTime, Datelike};
