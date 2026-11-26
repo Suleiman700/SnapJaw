@@ -3,6 +3,7 @@
 pub mod cli;
 pub mod logging;
 pub mod paths;
+pub mod registration;
 
 /// Starts the app. Plan 1b-ii fills in tray, hotkeys and the capture flow.
 pub fn run() {
