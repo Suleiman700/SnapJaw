@@ -330,12 +330,13 @@ fn save(app: &AppHandle, id: u64, png: &[u8], save_as: bool) -> Result<SaveReply
         // Saving again replaces the file this editor wrote before.
         write_replacing(&path, &image, base)
     } else {
-        let Some(dir) = settings
-            .output
-            .save_folder
-            .clone()
-            .or_else(|| flow::ask_folder(app))
-        else {
+        let Some(dir) = settings.output.save_folder.clone().or_else(|| {
+            let picked = flow::ask_folder(app);
+            if let Some(dir) = &picked {
+                flow::remember_folder(app, dir);
+            }
+            picked
+        }) else {
             return Ok(SaveReply::NoFolder);
         };
         deliver::save_file(&dir, &stem, &image, &base).map_err(|e| e.to_string())

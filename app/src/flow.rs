@@ -371,7 +371,7 @@ pub fn ask_folder(app: &AppHandle) -> Option<PathBuf> {
 }
 
 /// Store a folder picked during a capture as the save folder and persist settings.
-fn remember_folder(app: &AppHandle, dir: &std::path::Path) {
+pub fn remember_folder(app: &AppHandle, dir: &std::path::Path) {
     let state = app.state::<AppState>();
     let mut settings = lock(&state.settings);
     settings.output.save_folder = Some(dir.to_path_buf());
