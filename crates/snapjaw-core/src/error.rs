@@ -9,6 +9,8 @@ pub enum Error {
     OutsideScreens,
     #[error("image error: {0}")]
     Image(#[from] image::ImageError),
+    #[error("invalid hotkey `{0}`: {1}")]
+    InvalidAccelerator(String, &'static str),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
