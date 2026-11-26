@@ -1,4 +1,4 @@
-// The editor's IPC (app/src/editor.rs, clip.rs, ocr.rs). The doc is always the
+// The editor's IPC (app/src/editor.rs, clip.rs, ocr.rs, pin.rs). The doc is always the
 // calling window's own; PNG bytes travel as the raw request body.
 
 import { invoke } from '@tauri-apps/api/core';
@@ -24,7 +24,7 @@ export interface OcrStatus {
   message: string | null;
 }
 
-export type EditorAction = 'copy' | 'save' | 'saveAs' | 'reveal' | 'delete';
+export type EditorAction = 'copy' | 'save' | 'saveAs' | 'pin' | 'reveal' | 'delete';
 
 export const init = () => invoke<EditorInit | null>('editor_init');
 export const copyPng = (png: Uint8Array) => invoke<void>('copy_png', png);
@@ -37,6 +37,7 @@ export const close = (annotations: string | null, notes: string) => invoke<void>
 export const ocrStatus = () => invoke<OcrStatus>('ocr_status');
 export const ocrRecognize = (area: Box | null) => invoke<string>('ocr_recognize', { area });
 export const copyText = (text: string) => invoke<void>('copy_text', { text });
+export const pin = (png: Uint8Array) => invoke<void>('editor_pin', png);
 
 export function onCloseRequested(handler: () => void): Promise<UnlistenFn> {
   return getCurrentWebviewWindow().listen('editor:close-requested', () => handler());

@@ -387,6 +387,10 @@
         case 'saveAs':
           message = replyText(await api.saveAs(await flattenPng(doc, base)));
           break;
+        case 'pin':
+          await api.pin(await flattenPng(doc, base));
+          message = t('editor.pinned');
+          break;
         case 'reveal':
           await api.reveal();
           break;

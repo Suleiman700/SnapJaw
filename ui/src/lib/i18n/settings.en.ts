@@ -73,7 +73,7 @@ export const settings = {
   'after.open_editor': 'Open the editor',
   'after.instant': 'Copy and save at once',
   'after.copy_with_preview': 'Copy and show a preview',
-  'after.pin': 'Pin (coming in a later version)',
+  'after.pin': 'Pin on screen',
   'settings.output.defaultAction': 'After a capture',
   'settings.output.copy': 'Copy to the clipboard',
   'settings.output.saveToFile': 'Save to a file',

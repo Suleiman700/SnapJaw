@@ -57,7 +57,7 @@
     <button class="icon" title={t('editor.saveAs')} aria-label={t('editor.saveAs')} disabled={busy} onclick={() => onAction('saveAs')}>
       <Icon name="saveAs" />
     </button>
-    <button class="icon" title={t('editor.pin')} aria-label={t('editor.pin')} disabled>
+    <button class="icon" title={t('editor.pin')} aria-label={t('editor.pin')} disabled={busy} onclick={() => onAction('pin')}>
       <Icon name="pin" />
     </button>
     <button class="icon" title={t('editor.reveal')} aria-label={t('editor.reveal')} disabled={busy} onclick={() => onAction('reveal')}>
