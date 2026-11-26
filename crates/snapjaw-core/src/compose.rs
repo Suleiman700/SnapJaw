@@ -174,4 +174,48 @@ mod tests {
             "\"transparent\""
         );
     }
+
+    const GREEN: Rgba<u8> = Rgba([0, 255, 0, 255]);
+
+    #[test]
+    fn mixed_dpi_marker_lands_at_exact_offsets() {
+        // Monitor 2 is 2x: a marker at image (20, 30) is desktop (110, 15).
+        let mut m2 = mon(2, Rect::new(100, 0, 100, 100), 2, BLUE);
+        m2.image.put_pixel(20, 30, GREEN);
+        let frames = FrozenFrames {
+            frames: vec![mon(1, Rect::new(0, 0, 100, 100), 1, RED), m2],
+        };
+        let out = crop(&frames, Rect::new(90, 0, 40, 30), GapFill::Black).unwrap();
+        assert_eq!(out.dimensions(), (80, 60));
+        // Desktop (110, 15) -> output ((110 - 90) * 2, 15 * 2) = (40, 30).
+        assert_eq!(*out.get_pixel(40, 30), GREEN);
+        assert_eq!(*out.get_pixel(39, 30), BLUE);
+        assert_eq!(*out.get_pixel(41, 30), BLUE);
+        assert_eq!(*out.get_pixel(40, 29), BLUE);
+        assert_eq!(*out.get_pixel(40, 31), BLUE);
+        // Left-monitor part occupies output columns 0..20 (desktop 90..100).
+        assert!(close(*out.get_pixel(5, 5), RED));
+    }
+
+    #[test]
+    fn partly_offscreen_negative_origin_places_content_and_gap() {
+        // Monitor at x=-50, 2x. Marker at image (10, 20) is desktop (-45, 10).
+        let mut m = mon(1, Rect::new(-50, 0, 100, 100), 2, BLUE);
+        m.image.put_pixel(10, 20, GREEN);
+        let frames = FrozenFrames { frames: vec![m] };
+        // Area x -60..-20, y 5..25: only x -50..-20 is on-screen.
+        let out = crop(&frames, Rect::new(-60, 5, 40, 20), GapFill::Transparent).unwrap();
+        assert_eq!(out.dimensions(), (80, 40));
+        // Off-screen gap: output columns 0..20 (desktop -60..-50).
+        assert_eq!(out.get_pixel(0, 0).0[3], 0);
+        assert_eq!(out.get_pixel(19, 39).0[3], 0);
+        // On-screen content starts at output column 20.
+        assert_eq!(*out.get_pixel(20, 0), BLUE);
+        // Marker: desktop (-45, 10) -> output ((-45 + 60) * 2, (10 - 5) * 2) = (30, 10).
+        assert_eq!(*out.get_pixel(30, 10), GREEN);
+        assert_eq!(*out.get_pixel(29, 10), BLUE);
+        assert_eq!(*out.get_pixel(31, 10), BLUE);
+        assert_eq!(*out.get_pixel(30, 9), BLUE);
+        assert_eq!(*out.get_pixel(30, 11), BLUE);
+    }
 }
