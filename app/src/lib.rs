@@ -1,22 +1,30 @@
 //! SnapJaw desktop shell (Tauri 2) on top of `snapjaw-core`.
 
+#[cfg(test)]
+mod acl_tests;
 pub mod cli;
+pub mod command_list;
 pub mod commands;
 pub mod coords;
 pub mod deliver;
 pub mod dispatch;
+pub mod docs;
 pub mod flow;
 pub mod frames;
 pub mod logging;
+pub mod media;
+pub mod output_files;
 pub mod overlay;
 pub mod paths;
 pub mod permissions;
 pub mod registration;
+pub mod reveal;
 pub mod session;
 pub mod shortcuts;
 pub mod startup;
 pub mod state;
 pub mod tray;
+pub mod windows;
 
 use crate::cli::Cli;
 use crate::paths::AppPaths;
@@ -101,6 +109,7 @@ fn setup(app: &tauri::AppHandle, initial: Cli) -> Result<(), Box<dyn std::error:
     let (history, history_notice) = startup::open_history(&paths, &settings);
     notices.extend(history_notice);
     app.manage(AppState::new(paths, store, settings.clone(), history));
+    app.manage(docs::Docs::default());
 
     shortcuts::apply(app, &settings);
     startup::apply_autostart(app, settings.general.launch_at_login);
