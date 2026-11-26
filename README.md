@@ -21,7 +21,21 @@ Smoke test of the capture library on a real desktop:
 
 On macOS these need Screen Recording permission for your terminal (or for SnapJaw).
 
-CLI (forwards to the running app): `snapjaw capture region|window|screen|all-screens`.
+CLI (forwards to the running app): `snapjaw capture region|window|screen|all-screens|scrolling`.
+
+### Scrolling capture
+
+Drag over the part of a window that scrolls (for example a web page). SnapJaw
+scrolls it for you, stitches the frames into one tall image and stops at the end,
+at 30 000 px, or when you press Stop or Esc. Keep the pointer still while it runs.
+
+- macOS: needs Accessibility permission (System Settings → Privacy & Security →
+  Accessibility) in addition to Screen Recording. SnapJaw asks the first time.
+- Windows: no permission needed.
+- Linux: works on X11. On Wayland, apps cannot scroll other windows, so SnapJaw
+  shows a message instead; log in with an X11 (Xorg) session to use it.
+- Bind a shortcut in Settings → Hotkeys (it has none by default), or use the tray
+  menu or `snapjaw capture scrolling`.
 
 ## Test the app on macOS
 
