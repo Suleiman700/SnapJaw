@@ -356,7 +356,7 @@
   });
 </script>
 
-<svelte:window onkeydown={onKey} />
+<svelte:window onkeydown={onKey} onresize={() => draw()} />
 
 <canvas bind:this={frameCanvas} class="frame"></canvas>
 <canvas

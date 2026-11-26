@@ -2,7 +2,7 @@
 //! startup; on each capture they are re-created or closed to match the monitor
 //! count and moved onto their monitor, then shown once their frame is drawn.
 
-use crate::coords::Units;
+use crate::coords::{self, PlaceStep, Units};
 use snapjaw_core::geometry::Rect;
 use tauri::{
     AppHandle, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewUrl,
@@ -53,27 +53,62 @@ fn build(app: &AppHandle, label: &str) -> tauri::Result<WebviewWindow> {
     Ok(window)
 }
 
-/// Cover exactly `bounds` (desktop units, see `coords`).
+/// Cover exactly `bounds` (desktop units, see `coords`). The window is read back
+/// and placed once more if it is off (logged with geometry only).
 pub fn place(window: &WebviewWindow, bounds: Rect, units: Units) -> tauri::Result<()> {
-    match units {
-        Units::Points => {
-            window.set_position(LogicalPosition::new(
+    apply(window, bounds, units)?;
+    if let Some(got) = read_back(window, units)?
+        && !coords::covers_exactly(bounds, got.0, got.1, got.2, got.3)
+    {
+        tracing::warn!(
+            want = ?(bounds.x, bounds.y, bounds.width, bounds.height),
+            got = ?got,
+            "window not on its monitor after placing; placing again"
+        );
+        apply(window, bounds, units)?;
+    }
+    Ok(())
+}
+
+fn apply(window: &WebviewWindow, bounds: Rect, units: Units) -> tauri::Result<()> {
+    for step in coords::place_order(units) {
+        match (step, units) {
+            (PlaceStep::Position, Units::Points) => window.set_position(LogicalPosition::new(
                 f64::from(bounds.x),
                 f64::from(bounds.y),
-            ))?;
-            window.set_size(LogicalSize::new(
+            ))?,
+            (PlaceStep::Size, Units::Points) => window.set_size(LogicalSize::new(
                 f64::from(bounds.width),
                 f64::from(bounds.height),
-            ))?;
-        }
-        Units::Physical => {
-            // Position first: moving onto a monitor with another DPI may resize the
-            // window, so the size is set afterwards.
-            window.set_position(PhysicalPosition::new(bounds.x, bounds.y))?;
-            window.set_size(PhysicalSize::new(bounds.width, bounds.height))?;
+            ))?,
+            (PlaceStep::Position, Units::Physical) => {
+                window.set_position(PhysicalPosition::new(bounds.x, bounds.y))?
+            }
+            (PlaceStep::Size, Units::Physical) => {
+                window.set_size(PhysicalSize::new(bounds.width, bounds.height))?
+            }
         }
     }
     Ok(())
+}
+
+/// Outer position and inner size in desktop units, as the OS has them now.
+fn read_back(window: &WebviewWindow, units: Units) -> tauri::Result<Option<(f64, f64, f64, f64)>> {
+    let pos = window.outer_position()?;
+    let size = window.inner_size()?;
+    let k = match units {
+        Units::Points => window.scale_factor()?,
+        Units::Physical => 1.0,
+    };
+    if k <= 0.0 {
+        return Ok(None);
+    }
+    Ok(Some((
+        f64::from(pos.x) / k,
+        f64::from(pos.y) / k,
+        f64::from(size.width) / k,
+        f64::from(size.height) / k,
+    )))
 }
 
 pub fn hide_all(app: &AppHandle) {
