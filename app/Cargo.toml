@@ -1,0 +1,42 @@
+[package]
+name = "snapjaw-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "SnapJaw desktop app: tray, hotkeys, capture overlay and output"
+
+[lib]
+name = "snapjaw_app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "snapjaw"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+snapjaw-core = { path = "../crates/snapjaw-core" }
+tauri = { version = "2.12", features = ["tray-icon", "macos-private-api"] }
+tauri-plugin-global-shortcut = "2.4"
+tauri-plugin-clipboard-manager = "2.5"
+tauri-plugin-autostart = "2.7"
+tauri-plugin-notification = "2.8"
+tauri-plugin-single-instance = "2.5"
+tauri-plugin-dialog = "2.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSResponder", "NSWindow"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGWindow"] }
+
+[dev-dependencies]
+tempfile = "3"
