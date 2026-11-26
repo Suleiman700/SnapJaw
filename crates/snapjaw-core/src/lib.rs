@@ -12,4 +12,14 @@ pub mod mode;
 pub mod output;
 pub mod settings;
 
+pub use capture::{ScreenSource, WindowInfo, XcapSource};
+pub use compose::{GapFill, MultiLayout};
 pub use error::{Error, Result};
+pub use filename::NameContext;
+pub use frames::{FrozenFrames, MonitorFrame};
+pub use geometry::Rect;
+pub use history::{CaptureRecord, HistoryStore, ListFilter, NewCapture, PurgePolicy, PurgeReport};
+pub use hotkeys::{AfterCapture, HotkeyAction, HotkeyBinding};
+pub use mode::CaptureMode;
+pub use output::ImageFormat;
+pub use settings::{Settings, SettingsStore};
