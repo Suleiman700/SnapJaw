@@ -6,7 +6,7 @@ use chrono::{DateTime, Datelike};
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS captures (
@@ -136,18 +136,21 @@ impl HistoryStore {
         let id = tx.last_insert_rowid();
         let image_rel = rel_dir.join(format!("{id}.png"));
         let thumb_rel = rel_dir.join(format!("{id}.thumb.png"));
-        let written = fs::write(self.root.join(&image_rel), new.image_png)
-            .and_then(|()| fs::write(self.root.join(&thumb_rel), new.thumb_png));
+        let image_abs = self.root.join(&image_rel);
+        let thumb_abs = self.root.join(&thumb_rel);
+        let written = fs::write(&image_abs, new.image_png)
+            .and_then(|()| fs::write(&thumb_abs, new.thumb_png));
         if let Err(e) = written {
-            remove_quietly(&self.root.join(&image_rel));
-            remove_quietly(&self.root.join(&thumb_rel));
+            remove_quietly(&image_abs);
+            remove_quietly(&thumb_abs);
             return Err(e.into()); // dropping `tx` rolls the row back
         }
-        tx.execute(
-            "UPDATE captures SET image_path = ?1, thumb_path = ?2 WHERE id = ?3",
-            params![to_db_path(&image_rel), to_db_path(&thumb_rel), id],
-        )?;
-        tx.commit()?;
+        if let Err(e) = link_paths(tx, id, &image_rel, &thumb_rel) {
+            // The row was rolled back with `tx`; do not leave the files orphaned.
+            remove_quietly(&image_abs);
+            remove_quietly(&thumb_abs);
+            return Err(e);
+        }
         self.get(id)?.ok_or(Error::NotFound(id))
     }
 
@@ -193,9 +196,19 @@ impl HistoryStore {
 
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(args), |row| {
-            record_from_row(&self.root, row)
+            let id: i64 = row.get(0)?;
+            Ok((id, record_from_row(&self.root, row)))
         })?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, record) = row?;
+            match record {
+                Ok(r) => out.push(r),
+                // Never log row content; the id alone identifies the bad row.
+                Err(e) => tracing::warn!(id, error = %e, "skipping unreadable history row"),
+            }
+        }
+        Ok(out)
     }
 
     pub fn set_notes(&self, id: i64, notes: &str) -> Result<()> {
@@ -258,18 +271,59 @@ impl HistoryStore {
     }
 }
 
+/// Writes the stored paths and commits. On any error the transaction is dropped (rolled back).
+fn link_paths(
+    tx: rusqlite::Transaction<'_>,
+    id: i64,
+    image_rel: &Path,
+    thumb_rel: &Path,
+) -> Result<()> {
+    tx.execute(
+        "UPDATE captures SET image_path = ?1, thumb_path = ?2 WHERE id = ?3",
+        params![to_db_path(image_rel), to_db_path(thumb_rel), id],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn conversion_error(column: usize, message: &'static str) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(
+        column,
+        rusqlite::types::Type::Text,
+        Box::new(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            message,
+        )),
+    )
+}
+
+/// A stored path must be a plain relative path (no `..`, root or prefix) so that
+/// file operations cannot escape the history directory.
+fn stored_path(root: &Path, raw: &str, column: usize) -> rusqlite::Result<PathBuf> {
+    let rel = Path::new(raw);
+    let plain = rel.components().next().is_some()
+        && rel.components().all(|c| matches!(c, Component::Normal(_)));
+    if plain {
+        Ok(root.join(rel))
+    } else {
+        Err(conversion_error(column, "invalid stored path"))
+    }
+}
+
 fn record_from_row(root: &Path, row: &rusqlite::Row<'_>) -> rusqlite::Result<CaptureRecord> {
     let mode: String = row.get(2)?;
+    let mode =
+        CaptureMode::parse(&mode).ok_or_else(|| conversion_error(2, "unknown capture mode"))?;
     let image: String = row.get(5)?;
     let thumb: String = row.get(6)?;
     Ok(CaptureRecord {
         id: row.get(0)?,
         created_at: row.get(1)?,
-        mode: CaptureMode::parse(&mode).unwrap_or(CaptureMode::Region),
+        mode,
         width: row.get(3)?,
         height: row.get(4)?,
-        image_path: root.join(image),
-        thumb_path: root.join(thumb),
+        image_path: stored_path(root, &image, 5)?,
+        thumb_path: stored_path(root, &thumb, 6)?,
         annotations: row.get(7)?,
         notes: row.get(8)?,
         ocr_text: row.get(9)?,
@@ -475,5 +529,115 @@ pub(crate) mod tests {
         };
         let s = HistoryStore::open(&root).unwrap();
         assert_eq!(s.get(id).unwrap().unwrap().mode, CaptureMode::Multi);
+    }
+
+    fn fts_hits(s: &HistoryStore, term: &str) -> i64 {
+        s.conn
+            .query_row(
+                "SELECT count(*) FROM captures_fts WHERE captures_fts MATCH ?1",
+                [term],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn delete_removes_fts_entries() {
+        let (_d, mut s) = store();
+        let a = add(&mut s, T, CaptureMode::Region);
+        s.set_ocr_text(a.id, "zebra invoice").unwrap();
+        assert_eq!(fts_hits(&s, "zebra"), 1);
+        s.delete(a.id).unwrap();
+        assert_eq!(fts_hits(&s, "zebra"), 0);
+        let found = s
+            .list(&ListFilter {
+                query: Some("zebra".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(found.is_empty());
+    }
+
+    #[test]
+    fn replaced_notes_leave_no_stale_fts_entries() {
+        let (_d, mut s) = store();
+        let a = add(&mut s, T, CaptureMode::Region);
+        s.set_notes(a.id, "alpha").unwrap();
+        s.set_notes(a.id, "beta").unwrap();
+        assert_eq!(fts_hits(&s, "alpha"), 0);
+        let find = |q: &str| {
+            s.list(&ListFilter {
+                query: Some(q.into()),
+                ..Default::default()
+            })
+            .unwrap()
+            .iter()
+            .map(|r| r.id)
+            .collect::<Vec<_>>()
+        };
+        assert!(find("alpha").is_empty());
+        assert_eq!(find("beta"), vec![a.id]);
+    }
+
+    #[test]
+    fn unknown_stored_mode_is_an_error_and_skipped_by_list() {
+        let (_d, mut s) = store();
+        let good = add(&mut s, T, CaptureMode::Region);
+        let bad = add(&mut s, T + 1, CaptureMode::Window);
+        s.conn
+            .execute("UPDATE captures SET mode = 'bogus' WHERE id = ?1", [bad.id])
+            .unwrap();
+        assert!(matches!(s.get(bad.id), Err(Error::Db(_))));
+        let listed: Vec<i64> = s
+            .list(&ListFilter::default())
+            .unwrap()
+            .iter()
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(listed, vec![good.id]);
+    }
+
+    #[test]
+    fn tampered_path_is_rejected_and_never_deleted() {
+        let (_d, mut s) = store();
+        let a = add(&mut s, T, CaptureMode::Region);
+        let sentinel = s.root().parent().unwrap().join("outside.png");
+        std::fs::write(&sentinel, b"keep").unwrap();
+        s.conn
+            .execute(
+                "UPDATE captures SET image_path = '../outside.png' WHERE id = ?1",
+                [a.id],
+            )
+            .unwrap();
+        assert!(matches!(s.get(a.id), Err(Error::Db(_))));
+        assert!(s.delete(a.id).is_err());
+        assert_eq!(std::fs::read(&sentinel).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn failed_path_link_removes_written_files() {
+        let (_d, mut s) = store();
+        s.conn
+            .execute_batch(
+                "CREATE TRIGGER fail_link BEFORE UPDATE ON captures BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+            )
+            .unwrap();
+        let res = s.insert(NewCapture {
+            created_at: T,
+            mode: CaptureMode::Region,
+            width: 4,
+            height: 3,
+            image_png: b"img",
+            thumb_png: b"th",
+        });
+        assert!(res.is_err());
+        assert_eq!(
+            std::fs::read_dir(s.root().join("2026").join("11"))
+                .unwrap()
+                .count(),
+            0
+        );
+        s.conn.execute_batch("DROP TRIGGER fail_link").unwrap();
+        assert!(s.list(&ListFilter::default()).unwrap().is_empty());
     }
 }
