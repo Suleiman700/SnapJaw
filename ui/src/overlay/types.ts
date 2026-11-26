@@ -11,7 +11,8 @@ export interface IdRect extends Rect {
   id: number;
 }
 
-export type OverlayMode = 'region' | 'window' | 'screen';
+export type OverlayMode = 'region' | 'window' | 'screen' | 'ocr' | 'color_picker' | 'ruler';
+export type ColorFormat = 'hex' | 'rgb';
 export type Units = 'points' | 'physical';
 
 export interface OverlayInit {
@@ -27,6 +28,7 @@ export interface OverlayInit {
   monitors: IdRect[];
   multi: boolean;
   magnifierZoom: number;
+  colorFormat: ColorFormat;
   /** Scrolling capture: one live area, with a hint until the drag starts. */
   scrolling: boolean;
 }

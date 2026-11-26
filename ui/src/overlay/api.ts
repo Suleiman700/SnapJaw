@@ -3,6 +3,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { emit, listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
+import type { Rgb } from './tools';
 import type { OverlayInit, Rect, Selection } from './types';
 
 export const overlayInit = () => invoke<OverlayInit | null>('overlay_init');
@@ -10,6 +11,8 @@ export const overlayReady = (sessionId: number) => invoke<void>('overlay_ready',
 export const overlayFinish = (sessionId: number, selection: Selection) =>
   invoke<void>('overlay_finish', { sessionId, selection });
 export const overlayCancel = () => invoke<void>('overlay_cancel');
+export const overlayPickColor = (sessionId: number, color: Rgb, alternate: boolean) =>
+  invoke<void>('overlay_pick_color', { sessionId, color, alternate });
 
 /** Rust asks this overlay to start a new capture. */
 export function onStart(handler: () => void): Promise<UnlistenFn> {

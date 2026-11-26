@@ -1,12 +1,13 @@
 // Externalised UI strings (spec §4: English only at launch, RTL-ready).
 import { common } from './common.en';
 import { editor } from './editor.en';
+import { overlay } from './overlay.en';
 import { preview } from './preview.en';
 import { scroll } from './scroll.en';
 import { settings } from './settings.en';
 import { welcome } from './welcome.en';
 
-const en = { ...common, ...editor, ...preview, ...scroll, ...settings, ...welcome } as const;
+const en = { ...common, ...editor, ...overlay, ...preview, ...scroll, ...settings, ...welcome } as const;
 
 export type StringKey = keyof typeof en;
 export type Params = Record<string, string | number>;
