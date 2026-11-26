@@ -23,6 +23,8 @@ pub enum Error {
     Capture(String),
     #[error("history database version {0} is newer than this app supports")]
     HistoryTooNew(i32),
+    #[error("history move failed: {0}")]
+    Relocate(&'static str),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

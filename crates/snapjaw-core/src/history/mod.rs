@@ -9,7 +9,9 @@
 //! restricted to the current user.
 
 mod purge;
+mod relocate;
 pub use purge::{PurgePolicy, PurgeReport};
+pub use relocate::Relocation;
 
 use crate::error::{Error, Result};
 use crate::mode::CaptureMode;
@@ -137,6 +139,13 @@ impl Default for ListFilter {
             offset: 0,
         }
     }
+}
+
+/// Number of captures and their total size on disk (image + thumbnail).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct HistoryStats {
+    pub count: u64,
+    pub bytes: u64,
 }
 
 pub struct HistoryStore {
@@ -315,6 +324,24 @@ impl HistoryStore {
             |r| r.get(0),
         )?;
         Ok(total as u64)
+    }
+
+    pub fn stats(&self) -> Result<HistoryStats> {
+        let (count, bytes): (i64, i64) = self.conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(size_bytes), 0) FROM captures",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok(HistoryStats {
+            count: count.max(0) as u64,
+            bytes: bytes.max(0) as u64,
+        })
+    }
+
+    /// Delete every capture and its files; starred ones only with `include_starred`
+    /// (spec §4: "Clear all" with an "also delete starred" checkbox).
+    pub fn clear(&self, include_starred: bool) -> Result<PurgeReport> {
+        self.clear_all(include_starred)
     }
 
     fn update(&self, id: i64, sql: &str, value: Value) -> Result<()> {
@@ -972,5 +999,65 @@ pub(crate) mod tests {
         );
         s.conn.execute_batch("DROP TRIGGER fail_link").unwrap();
         assert!(s.list(&ListFilter::default()).unwrap().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod stats_tests {
+    use super::*;
+
+    const NOV_2026: i64 = 1_795_000_000_000;
+
+    fn add(store: &mut HistoryStore, stem: &str) -> i64 {
+        store
+            .insert(NewCapture {
+                created_at: NOV_2026,
+                mode: CaptureMode::Region,
+                width: 4,
+                height: 2,
+                image_png: stem.as_bytes(),
+                thumb_png: b"thumb",
+                file_stem: stem,
+                app: None,
+            })
+            .unwrap()
+            .id
+    }
+
+    #[test]
+    fn stats_count_rows_and_sum_sizes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = HistoryStore::open(dir.path()).unwrap();
+        assert_eq!(store.stats().unwrap(), HistoryStats { count: 0, bytes: 0 });
+        add(&mut store, "one");
+        add(&mut store, "three");
+        assert_eq!(
+            store.stats().unwrap(),
+            HistoryStats {
+                count: 2,
+                bytes: ("one".len() + "three".len() + 2 * "thumb".len()) as u64,
+            }
+        );
+    }
+
+    #[test]
+    fn clear_keeps_starred_unless_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = HistoryStore::open(dir.path()).unwrap();
+        let a = add(&mut store, "a");
+        let b = add(&mut store, "b");
+        let c = add(&mut store, "c");
+        store.set_starred(b, true).unwrap();
+        let a_image = store.get(a).unwrap().unwrap().image_path;
+
+        let report = store.clear(false).unwrap();
+        assert_eq!(report.deleted, 2);
+        assert_eq!(report.freed_bytes, 2 * (1 + "thumb".len()) as u64);
+        assert!(!a_image.exists());
+        assert!(store.get(c).unwrap().is_none());
+        assert!(store.get(b).unwrap().unwrap().starred);
+
+        assert_eq!(store.clear(true).unwrap().deleted, 1);
+        assert_eq!(store.stats().unwrap().count, 0);
     }
 }

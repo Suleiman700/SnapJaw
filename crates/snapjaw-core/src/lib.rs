@@ -18,7 +18,10 @@ pub use error::{Error, Result};
 pub use filename::NameContext;
 pub use frames::{FrozenFrames, MonitorFrame};
 pub use geometry::Rect;
-pub use history::{CaptureRecord, HistoryStore, ListFilter, NewCapture, PurgePolicy, PurgeReport};
+pub use history::{
+    CaptureRecord, HistoryStats, HistoryStore, ListFilter, NewCapture, PurgePolicy, PurgeReport,
+    Relocation,
+};
 pub use hotkeys::{AfterCapture, HotkeyAction, HotkeyBinding};
 pub use mode::CaptureMode;
 pub use output::{EncodeOptions, ImageFormat};
