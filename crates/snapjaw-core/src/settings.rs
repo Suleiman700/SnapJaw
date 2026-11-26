@@ -1,0 +1,385 @@
+use crate::compose::{GapFill, MultiLayout};
+use crate::error::Result;
+use crate::filename::DEFAULT_PATTERN;
+use crate::hotkeys::{ALLOWED_DELAYS, AfterCapture, HotkeyAction, HotkeyBinding, default_bindings};
+use crate::output::ImageFormat;
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub const SETTINGS_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GeneralSettings {
+    pub launch_at_login: bool,
+    pub show_tray_icon: bool,
+    pub theme: Theme,
+    pub language: String,
+}
+
+impl Default for GeneralSettings {
+    fn default() -> Self {
+        Self {
+            launch_at_login: false,
+            show_tray_icon: true,
+            theme: Theme::System,
+            language: "en".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CaptureSettings {
+    pub freeze: bool,
+    pub pause_media: bool,
+    pub multi_capture: bool,
+    pub gap_fill: GapFill,
+    pub multi_layout: MultiLayout,
+    pub stack_padding: u32,
+    pub show_cursor: bool,
+    pub magnifier_zoom: u8,
+    /// Active-screen mode waits for a click before capturing.
+    pub screen_confirm: bool,
+}
+
+impl Default for CaptureSettings {
+    fn default() -> Self {
+        Self {
+            freeze: true,
+            pause_media: false,
+            multi_capture: false,
+            gap_fill: GapFill::Black,
+            multi_layout: MultiLayout::KeepPositions,
+            stack_padding: 8,
+            show_cursor: false,
+            magnifier_zoom: 8,
+            screen_confirm: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OutputSettings {
+    pub default_action: AfterCapture,
+    pub copy_to_clipboard: bool,
+    pub save_to_file: bool,
+    /// `None` = OS Pictures folder + "SnapJaw" (resolved by the app).
+    pub save_folder: Option<PathBuf>,
+    pub filename_pattern: String,
+    pub format: ImageFormat,
+    pub jpeg_quality: u8,
+}
+
+impl Default for OutputSettings {
+    fn default() -> Self {
+        Self {
+            default_action: AfterCapture::OpenEditor,
+            copy_to_clipboard: true,
+            save_to_file: true,
+            save_folder: None,
+            filename_pattern: DEFAULT_PATTERN.into(),
+            format: ImageFormat::Png,
+            jpeg_quality: 90,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HistorySettings {
+    pub enabled: bool,
+    pub max_age_days: Option<u32>,
+    pub max_size_mb: Option<u64>,
+}
+
+impl Default for HistorySettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_age_days: Some(30),
+            max_size_mb: Some(2048),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub version: u32,
+    pub general: GeneralSettings,
+    pub capture: CaptureSettings,
+    pub hotkeys: Vec<HotkeyBinding>,
+    pub output: OutputSettings,
+    pub history: HistorySettings,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            version: SETTINGS_VERSION,
+            general: GeneralSettings::default(),
+            capture: CaptureSettings::default(),
+            hotkeys: default_bindings(),
+            output: OutputSettings::default(),
+            history: HistorySettings::default(),
+        }
+    }
+}
+
+impl Settings {
+    pub fn binding(&self, action: HotkeyAction) -> Option<&HotkeyBinding> {
+        self.hotkeys.iter().find(|b| b.action == action)
+    }
+
+    /// Scrolling capture always needs the live screen, so it never freezes.
+    pub fn effective_freeze(&self, action: HotkeyAction) -> bool {
+        if action == HotkeyAction::ScrollingCapture {
+            return false;
+        }
+        self.binding(action)
+            .and_then(|b| b.freeze)
+            .unwrap_or(self.capture.freeze)
+    }
+
+    pub fn effective_after_capture(&self, action: HotkeyAction) -> AfterCapture {
+        self.binding(action)
+            .and_then(|b| b.after_capture)
+            .unwrap_or(self.output.default_action)
+    }
+
+    /// Repair values from a loaded file: one binding per action (first wins),
+    /// missing actions get defaults, invalid delays reset to 0, numeric ranges
+    /// clamped, version bumped.
+    pub fn normalize(&mut self) {
+        let mut seen = HashSet::new();
+        self.hotkeys.retain(|b| seen.insert(b.action));
+        for d in default_bindings() {
+            if !seen.contains(&d.action) {
+                self.hotkeys.push(d);
+            }
+        }
+        self.hotkeys.sort_by_key(|b| b.action);
+        for b in &mut self.hotkeys {
+            if !ALLOWED_DELAYS.contains(&b.delay_secs) {
+                b.delay_secs = 0;
+            }
+        }
+        self.output.jpeg_quality = self.output.jpeg_quality.clamp(1, 100);
+        self.capture.magnifier_zoom = self.capture.magnifier_zoom.clamp(2, 32);
+        self.version = SETTINGS_VERSION;
+    }
+}
+
+#[derive(Debug)]
+pub struct Loaded {
+    pub settings: Settings,
+    /// The file was unreadable JSON; it was moved to `backup_path()`.
+    pub recovered_from_corrupt: bool,
+}
+
+/// Reads and atomically writes `settings.json`.
+pub struct SettingsStore {
+    path: PathBuf,
+}
+
+impl SettingsStore {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn backup_path(&self) -> PathBuf {
+        with_suffix(&self.path, ".bak")
+    }
+
+    pub fn load(&self) -> Result<Loaded> {
+        let text = match fs::read_to_string(&self.path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Loaded {
+                    settings: Settings::default(),
+                    recovered_from_corrupt: false,
+                });
+            }
+            Err(e) => return Err(e.into()),
+        };
+        match serde_json::from_str::<Settings>(&text) {
+            Ok(mut settings) => {
+                settings.normalize();
+                Ok(Loaded {
+                    settings,
+                    recovered_from_corrupt: false,
+                })
+            }
+            Err(err) => {
+                tracing::warn!(%err, "settings file is corrupt; backing it up and using defaults");
+                fs::rename(&self.path, self.backup_path())?;
+                Ok(Loaded {
+                    settings: Settings::default(),
+                    recovered_from_corrupt: true,
+                })
+            }
+        }
+    }
+
+    /// Write to a temp file, then rename over the real one.
+    pub fn save(&self, settings: &Settings) -> Result<()> {
+        if let Some(dir) = self.path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let tmp = with_suffix(&self.path, ".tmp");
+        fs::write(&tmp, serde_json::to_vec_pretty(settings)?)?;
+        fs::rename(&tmp, &self.path)?;
+        Ok(())
+    }
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut s = path.as_os_str().to_owned();
+    s.push(suffix);
+    PathBuf::from(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn store() -> (tempfile::TempDir, SettingsStore) {
+        let dir = tempfile::tempdir().unwrap();
+        let s = SettingsStore::new(dir.path().join("cfg").join("settings.json"));
+        (dir, s)
+    }
+
+    #[test]
+    fn defaults_match_spec() {
+        let s = Settings::default();
+        assert_eq!(s.version, SETTINGS_VERSION);
+        assert!(s.capture.freeze);
+        assert!(!s.capture.pause_media);
+        assert!(!s.capture.multi_capture);
+        assert_eq!(s.capture.gap_fill, GapFill::Black);
+        assert_eq!(s.capture.multi_layout, MultiLayout::KeepPositions);
+        assert_eq!(s.capture.stack_padding, 8);
+        assert_eq!(s.output.filename_pattern, "SnapJaw {date} {time}");
+        assert_eq!(s.output.jpeg_quality, 90);
+        assert_eq!(s.history.max_age_days, Some(30));
+        assert_eq!(s.history.max_size_mb, Some(2048));
+        assert_eq!(s.hotkeys.len(), HotkeyAction::ALL.len());
+    }
+
+    #[test]
+    fn missing_file_gives_defaults() {
+        let (_d, st) = store();
+        let loaded = st.load().unwrap();
+        assert_eq!(loaded.settings, Settings::default());
+        assert!(!loaded.recovered_from_corrupt);
+    }
+
+    #[test]
+    fn save_then_load_round_trips() {
+        let (_d, st) = store();
+        let mut s = Settings::default();
+        s.capture.freeze = false;
+        s.output.format = ImageFormat::Jpeg;
+        s.hotkeys[0].delay_secs = 5;
+        st.save(&s).unwrap();
+        assert_eq!(st.load().unwrap().settings, s);
+        assert!(!st.path().with_extension("json.tmp").exists());
+    }
+
+    #[test]
+    fn corrupt_file_is_backed_up_and_defaults_used() {
+        let (_d, st) = store();
+        fs::create_dir_all(st.path().parent().unwrap()).unwrap();
+        fs::write(st.path(), "{ not json").unwrap();
+        let loaded = st.load().unwrap();
+        assert!(loaded.recovered_from_corrupt);
+        assert_eq!(loaded.settings, Settings::default());
+        assert_eq!(fs::read_to_string(st.backup_path()).unwrap(), "{ not json");
+        assert!(!st.path().exists());
+    }
+
+    #[test]
+    fn partial_file_fills_defaults_and_all_hotkeys() {
+        let (_d, st) = store();
+        fs::create_dir_all(st.path().parent().unwrap()).unwrap();
+        fs::write(st.path(), r#"{"capture":{"freeze":false},"hotkeys":[{"action":"ocr","accelerator":"Alt+Shift+O"}]}"#)
+            .unwrap();
+        let s = st.load().unwrap().settings;
+        assert!(!s.capture.freeze);
+        assert_eq!(s.capture.stack_padding, 8);
+        assert_eq!(s.hotkeys.len(), HotkeyAction::ALL.len());
+        assert_eq!(
+            s.binding(HotkeyAction::Ocr).unwrap().accelerator.as_deref(),
+            Some("Alt+Shift+O")
+        );
+        assert_eq!(
+            s.binding(HotkeyAction::CaptureRegion)
+                .unwrap()
+                .accelerator
+                .as_deref(),
+            Some("Alt+Shift+1")
+        );
+        assert_eq!(s.version, SETTINGS_VERSION);
+    }
+
+    #[test]
+    fn normalize_dedups_and_repairs_values() {
+        let mut s = Settings::default();
+        let mut dup = HotkeyBinding::new(HotkeyAction::CaptureRegion, Some("Alt+Shift+9"));
+        dup.delay_secs = 7;
+        s.hotkeys.push(dup);
+        s.hotkeys[1].delay_secs = 7;
+        s.output.jpeg_quality = 0;
+        s.capture.magnifier_zoom = 200;
+        s.normalize();
+        assert_eq!(s.hotkeys.len(), HotkeyAction::ALL.len());
+        assert_eq!(
+            s.binding(HotkeyAction::CaptureRegion)
+                .unwrap()
+                .accelerator
+                .as_deref(),
+            Some("Alt+Shift+1")
+        );
+        assert_eq!(s.hotkeys[1].delay_secs, 0);
+        assert_eq!(s.output.jpeg_quality, 1);
+        assert_eq!(s.capture.magnifier_zoom, 32);
+    }
+
+    #[test]
+    fn effective_freeze_and_after_capture() {
+        let mut s = Settings::default();
+        assert!(s.effective_freeze(HotkeyAction::CaptureRegion));
+        assert!(!s.effective_freeze(HotkeyAction::ScrollingCapture));
+        s.hotkeys[0].freeze = Some(false);
+        assert!(!s.effective_freeze(HotkeyAction::CaptureRegion));
+        s.capture.freeze = false;
+        assert!(!s.effective_freeze(HotkeyAction::CaptureWindow));
+        assert_eq!(
+            s.effective_after_capture(HotkeyAction::CaptureWindow),
+            AfterCapture::OpenEditor
+        );
+        s.hotkeys[1].after_capture = Some(AfterCapture::Instant);
+        assert_eq!(
+            s.effective_after_capture(HotkeyAction::CaptureWindow),
+            AfterCapture::Instant
+        );
+    }
+}

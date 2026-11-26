@@ -8,5 +8,6 @@ pub mod geometry;
 pub mod hotkeys;
 pub mod mode;
 pub mod output;
+pub mod settings;
 
 pub use error::{Error, Result};
