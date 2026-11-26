@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 // Tauri serves `ui/dist` in release builds and this dev server in `tauri dev`.
 export default defineConfig({
   root: 'ui',
-  plugins: [svelte()],
+  plugins: [svelte({ configFile: fileURLToPath(new URL('./svelte.config.js', import.meta.url)) })],
   clearScreen: false,
   server: { port: 5173, strictPort: true },
   build: {
