@@ -1,0 +1,209 @@
+import { SHAPE_KINDS, type Box, type Doc, type Handle, type Point, type Shape, type Style } from './types';
+
+export type BoxShape = Extract<Shape, { box: Box }>;
+export type SegmentShape = Extract<Shape, { a: Point }>;
+export type StrokeShape = Extract<Shape, { points: Point[] }>;
+
+export const hasBox = (s: Shape): s is BoxShape => 'box' in s;
+export const isSegment = (s: Shape): s is SegmentShape => 'a' in s;
+export const isStroke = (s: Shape): s is StrokeShape => 'points' in s;
+
+/** Step badge radius for a text size. */
+export const stepRadius = (fontSize: number): number => Math.round(fontSize * 0.75);
+
+export function emptyDoc(width: number, height: number): Doc {
+  return { version: 1, width, height, shapes: [], crop: null };
+}
+
+export function boxFromPoints(a: Point, b: Point): Box {
+  return {
+    x: Math.min(a.x, b.x),
+    y: Math.min(a.y, b.y),
+    width: Math.abs(b.x - a.x),
+    height: Math.abs(b.y - a.y),
+  };
+}
+
+export function grow(b: Box, d: number): Box {
+  return { x: b.x - d, y: b.y - d, width: b.width + 2 * d, height: b.height + 2 * d };
+}
+
+/** `s<n>` with n one above the highest id in use. */
+export function nextId(doc: Doc): string {
+  let max = 0;
+  for (const s of doc.shapes) {
+    const n = Number(s.id.slice(1));
+    if (Number.isFinite(n) && n > max) max = n;
+  }
+  return `s${max + 1}`;
+}
+
+export function bounds(s: Shape): Box {
+  switch (s.kind) {
+    case 'arrow':
+    case 'line':
+      return grow(boxFromPoints(s.a, s.b), s.width / 2);
+    case 'pen':
+    case 'highlighter': {
+      const xs = s.points.map((p) => p.x);
+      const ys = s.points.map((p) => p.y);
+      const box = { x: Math.min(...xs), y: Math.min(...ys), width: Math.max(...xs) - Math.min(...xs), height: Math.max(...ys) - Math.min(...ys) };
+      return grow(box, s.width / 2);
+    }
+    case 'step':
+      return { x: s.at.x - s.radius, y: s.at.y - s.radius, width: s.radius * 2, height: s.radius * 2 };
+    default:
+      return s.box;
+  }
+}
+
+export function translate(s: Shape, dx: number, dy: number): Shape {
+  const move = (p: Point): Point => ({ x: p.x + dx, y: p.y + dy });
+  if (isSegment(s)) return { ...s, a: move(s.a), b: move(s.b) };
+  if (isStroke(s)) return { ...s, points: s.points.map(move) };
+  if (s.kind === 'step') return { ...s, at: move(s.at) };
+  return { ...s, box: { ...s.box, x: s.box.x + dx, y: s.box.y + dy } };
+}
+
+const BOX_HANDLES: Handle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
+
+function boxHandle(b: Box, h: Handle): Point {
+  const x = h.includes('w') ? b.x : h.includes('e') ? b.x + b.width : b.x + b.width / 2;
+  const y = h.includes('n') ? b.y : h.includes('s') ? b.y + b.height : b.y + b.height / 2;
+  return { x, y };
+}
+
+/** Resize handles; text, steps and strokes only move. */
+export function handlePoints(s: Shape): { handle: Handle; at: Point }[] {
+  if (isSegment(s)) {
+    return [
+      { handle: 'a', at: s.a },
+      { handle: 'b', at: s.b },
+    ];
+  }
+  if (s.kind === 'rect' || s.kind === 'ellipse' || s.kind === 'blur' || s.kind === 'spotlight') {
+    return BOX_HANDLES.map((handle) => ({ handle, at: boxHandle(s.box, handle) }));
+  }
+  return [];
+}
+
+export function resize(s: Shape, h: Handle, p: Point): Shape {
+  if (isSegment(s)) {
+    if (h === 'a') return { ...s, a: p };
+    if (h === 'b') return { ...s, b: p };
+    return s;
+  }
+  if (s.kind !== 'rect' && s.kind !== 'ellipse' && s.kind !== 'blur' && s.kind !== 'spotlight') return s;
+  let x1 = s.box.x;
+  let y1 = s.box.y;
+  let x2 = s.box.x + s.box.width;
+  let y2 = s.box.y + s.box.height;
+  if (h.includes('w')) x1 = p.x;
+  if (h.includes('e')) x2 = p.x;
+  if (h.includes('n')) y1 = p.y;
+  if (h.includes('s')) y2 = p.y;
+  return { ...s, box: boxFromPoints({ x: x1, y: y1 }, { x: x2, y: y2 }) };
+}
+
+export const addShape = (doc: Doc, s: Shape): Doc => ({ ...doc, shapes: [...doc.shapes, s] });
+
+export const replaceShape = (doc: Doc, s: Shape): Doc => ({
+  ...doc,
+  shapes: doc.shapes.map((x) => (x.id === s.id ? s : x)),
+});
+
+export const removeShape = (doc: Doc, id: string): Doc => ({
+  ...doc,
+  shapes: doc.shapes.filter((x) => x.id !== id),
+});
+
+export const findShape = (doc: Doc, id: string): Shape | undefined => doc.shapes.find((s) => s.id === id);
+
+/** `b` limited to the image and rounded to whole pixels; `null` if nothing is left. */
+export function clampBox(b: Box, doc: Doc): Box | null {
+  const x1 = Math.max(0, Math.round(b.x));
+  const y1 = Math.max(0, Math.round(b.y));
+  const x2 = Math.min(doc.width, Math.round(b.x + b.width));
+  const y2 = Math.min(doc.height, Math.round(b.y + b.height));
+  return x2 > x1 && y2 > y1 ? { x: x1, y: y1, width: x2 - x1, height: y2 - y1 } : null;
+}
+
+export const setCrop = (doc: Doc, crop: Box | null): Doc => ({ ...doc, crop: crop && clampBox(crop, doc) });
+
+/** 1-based position among the step badges, so numbers stay consecutive. */
+export function stepNumber(doc: Doc, id: string): number {
+  let n = 0;
+  for (const s of doc.shapes) {
+    if (s.kind !== 'step') continue;
+    n += 1;
+    if (s.id === id) return n;
+  }
+  return 0;
+}
+
+export const isEmpty = (doc: Doc): boolean => doc.shapes.length === 0 && doc.crop === null;
+
+export const serialize = (doc: Doc): string => JSON.stringify(doc);
+
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
+const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+const isPoint = (v: unknown): boolean => isObject(v) && isNum(v.x) && isNum(v.y);
+const isBox = (v: unknown): v is Box => isObject(v) && isNum(v.x) && isNum(v.y) && isNum(v.width) && isNum(v.height);
+
+function isShape(v: unknown): v is Shape {
+  if (!isObject(v) || typeof v.id !== 'string' || !SHAPE_KINDS.includes(v.kind as Shape['kind'])) return false;
+  switch (v.kind) {
+    case 'arrow':
+    case 'line':
+      return isPoint(v.a) && isPoint(v.b) && isNum(v.width);
+    case 'pen':
+    case 'highlighter':
+      return Array.isArray(v.points) && v.points.length > 0 && v.points.every(isPoint) && isNum(v.width);
+    case 'step':
+      return isPoint(v.at) && isNum(v.radius);
+    case 'text':
+      return isBox(v.box) && typeof v.text === 'string' && isNum(v.fontSize);
+    default:
+      return isBox(v.box);
+  }
+}
+
+/** A stored document for an image of `width`×`height`; anything unusable gives an empty one. */
+export function parseDoc(json: string | null, width: number, height: number): Doc {
+  if (!json) return emptyDoc(width, height);
+  try {
+    const v: unknown = JSON.parse(json);
+    if (isObject(v) && v.version === 1 && v.width === width && v.height === height && Array.isArray(v.shapes)) {
+      return { version: 1, width, height, shapes: v.shapes.filter(isShape), crop: isBox(v.crop) ? v.crop : null };
+    }
+  } catch {
+    // fall through
+  }
+  return emptyDoc(width, height);
+}
+
+/** The parts of a style change that apply to `s`. Text boxes are re-measured by the caller. */
+export function applyStyle(s: Shape, patch: Partial<Style>): Shape {
+  switch (s.kind) {
+    case 'arrow':
+    case 'line':
+    case 'pen':
+    case 'highlighter':
+      return { ...s, color: patch.color ?? s.color, width: patch.width ?? s.width };
+    case 'rect':
+    case 'ellipse':
+      return { ...s, color: patch.color ?? s.color, width: patch.width ?? s.width, fill: patch.fill ?? s.fill };
+    case 'text':
+      return { ...s, color: patch.color ?? s.color, fontSize: patch.fontSize ?? s.fontSize };
+    case 'step':
+      return {
+        ...s,
+        color: patch.color ?? s.color,
+        radius: patch.fontSize === undefined ? s.radius : stepRadius(patch.fontSize),
+      };
+    case 'blur':
+      return { ...s, mode: patch.blurMode ?? s.mode };
+    case 'spotlight':
+      return s;
+  }
+}

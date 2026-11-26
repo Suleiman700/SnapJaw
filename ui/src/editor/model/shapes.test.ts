@@ -1,0 +1,93 @@
+import { describe, expect, it } from 'vitest';
+import type { Shape } from './types';
+import {
+  addShape,
+  applyStyle,
+  bounds,
+  boxFromPoints,
+  clampBox,
+  emptyDoc,
+  handlePoints,
+  isEmpty,
+  nextId,
+  parseDoc,
+  removeShape,
+  resize,
+  serialize,
+  setCrop,
+  stepNumber,
+  translate,
+} from './shapes';
+
+const rect: Shape = { id: 's1', kind: 'rect', box: { x: 10, y: 10, width: 20, height: 10 }, color: '#f00', width: 4, fill: false };
+const arrow: Shape = { id: 's2', kind: 'arrow', a: { x: 0, y: 0 }, b: { x: 30, y: 40 }, color: '#f00', width: 2 };
+const pen: Shape = { id: 's3', kind: 'pen', points: [{ x: 5, y: 5 }, { x: 15, y: 25 }], color: '#000', width: 2 };
+const step = (id: string): Shape => ({ id, kind: 'step', at: { x: 50, y: 50 }, color: '#f00', radius: 12 });
+
+describe('shapes', () => {
+  it('normalises boxes from any drag direction', () => {
+    expect(boxFromPoints({ x: 30, y: 40 }, { x: 10, y: 5 })).toEqual({ x: 10, y: 5, width: 20, height: 35 });
+  });
+
+  it('bounds include stroke width', () => {
+    expect(bounds(rect)).toEqual({ x: 10, y: 10, width: 20, height: 10 });
+    expect(bounds(pen)).toEqual({ x: 4, y: 4, width: 12, height: 22 });
+    expect(bounds(step('s9'))).toEqual({ x: 38, y: 38, width: 24, height: 24 });
+  });
+
+  it('translates every kind', () => {
+    expect(translate(rect, 5, -5)).toMatchObject({ box: { x: 15, y: 5 } });
+    expect(translate(arrow, 1, 1)).toMatchObject({ a: { x: 1, y: 1 }, b: { x: 31, y: 41 } });
+    expect(translate(pen, 0, 10)).toMatchObject({ points: [{ x: 5, y: 15 }, { x: 15, y: 35 }] });
+    expect(translate(step('s4'), 2, 3)).toMatchObject({ at: { x: 52, y: 53 } });
+  });
+
+  it('resizes boxes from any handle and segments from their ends', () => {
+    expect(resize(rect, 'se', { x: 50, y: 40 })).toMatchObject({ box: { x: 10, y: 10, width: 40, height: 30 } });
+    expect(resize(rect, 'nw', { x: 40, y: 30 })).toMatchObject({ box: { x: 30, y: 20, width: 10, height: 10 } });
+    expect(resize(rect, 'e', { x: 0, y: 999 })).toMatchObject({ box: { x: 0, y: 10, width: 10, height: 10 } });
+    expect(resize(arrow, 'b', { x: 9, y: 9 })).toMatchObject({ b: { x: 9, y: 9 } });
+    expect(handlePoints(rect)).toHaveLength(8);
+    expect(handlePoints(arrow).map((h) => h.handle)).toEqual(['a', 'b']);
+    expect(handlePoints(pen)).toEqual([]);
+  });
+
+  it('numbers steps by their order, closing gaps after a delete', () => {
+    let doc = emptyDoc(100, 100);
+    doc = addShape(doc, step('s1'));
+    doc = addShape(doc, rect);
+    doc = addShape(doc, step('s3'));
+    doc = addShape(doc, step('s4'));
+    expect([stepNumber(doc, 's1'), stepNumber(doc, 's3'), stepNumber(doc, 's4')]).toEqual([1, 2, 3]);
+    doc = removeShape(doc, 's3');
+    expect(stepNumber(doc, 's4')).toBe(2);
+    expect(nextId(doc)).toBe('s5');
+  });
+
+  it('clamps the crop to the image and rounds it', () => {
+    const doc = emptyDoc(100, 50);
+    expect(clampBox({ x: -10.4, y: 20.6, width: 50, height: 100 }, doc)).toEqual({ x: 0, y: 21, width: 40, height: 29 });
+    expect(clampBox({ x: 200, y: 0, width: 10, height: 10 }, doc)).toBeNull();
+    expect(setCrop(doc, { x: 10, y: 10, width: 20, height: 20 }).crop).toEqual({ x: 10, y: 10, width: 20, height: 20 });
+    expect(isEmpty(doc)).toBe(true);
+    expect(isEmpty(setCrop(doc, { x: 10, y: 10, width: 20, height: 20 }))).toBe(false);
+  });
+
+  it('round-trips through JSON and rejects mismatched documents', () => {
+    const doc = addShape(addShape(emptyDoc(100, 50), rect), arrow);
+    expect(parseDoc(serialize(doc), 100, 50)).toEqual(doc);
+    expect(parseDoc(serialize(doc), 200, 50)).toEqual(emptyDoc(200, 50));
+    expect(parseDoc('{nope', 100, 50)).toEqual(emptyDoc(100, 50));
+    expect(parseDoc(null, 100, 50)).toEqual(emptyDoc(100, 50));
+    const junk = JSON.stringify({ ...doc, shapes: [rect, { id: 'x', kind: 'teleport' }, 42] });
+    expect(parseDoc(junk, 100, 50).shapes).toEqual([rect]);
+  });
+
+  it('applies style changes that fit the shape', () => {
+    expect(applyStyle(rect, { color: '#00f', fill: true, fontSize: 99 })).toMatchObject({ color: '#00f', fill: true, width: 4 });
+    expect(applyStyle(arrow, { width: 8 })).toMatchObject({ width: 8 });
+    expect(applyStyle(step('s1'), { fontSize: 40 })).toMatchObject({ radius: 30 });
+    const blur: Shape = { id: 'b', kind: 'blur', box: { x: 0, y: 0, width: 5, height: 5 }, mode: 'pixelate', block: 12 };
+    expect(applyStyle(blur, { blurMode: 'blur', color: '#fff' })).toEqual({ ...blur, mode: 'blur' });
+  });
+});

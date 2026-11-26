@@ -1,0 +1,82 @@
+// The editor's vector document. Coordinates are image pixels of the capture.
+// `Doc` is what the history stores as `annotations` (JSON) for re-editing.
+
+export interface Point {
+  x: number;
+  y: number;
+}
+
+export interface Box {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export type Tool =
+  | 'select'
+  | 'arrow'
+  | 'line'
+  | 'rect'
+  | 'ellipse'
+  | 'pen'
+  | 'highlighter'
+  | 'text'
+  | 'step'
+  | 'blur'
+  | 'spotlight'
+  | 'crop'
+  | 'picker';
+
+export const TOOLS: Tool[] = [
+  'select',
+  'arrow',
+  'line',
+  'rect',
+  'ellipse',
+  'pen',
+  'highlighter',
+  'text',
+  'step',
+  'blur',
+  'spotlight',
+  'crop',
+  'picker',
+];
+
+export type BlurMode = 'blur' | 'pixelate';
+
+export interface Style {
+  color: string;
+  /** Stroke width in image pixels. */
+  width: number;
+  /** Text size in image pixels; also sizes step badges. */
+  fontSize: number;
+  fill: boolean;
+  blurMode: BlurMode;
+}
+
+export type Shape =
+  | { id: string; kind: 'arrow' | 'line'; a: Point; b: Point; color: string; width: number }
+  | { id: string; kind: 'rect' | 'ellipse'; box: Box; color: string; width: number; fill: boolean }
+  | { id: string; kind: 'pen' | 'highlighter'; points: Point[]; color: string; width: number }
+  | { id: string; kind: 'text'; box: Box; text: string; color: string; fontSize: number }
+  | { id: string; kind: 'step'; at: Point; color: string; radius: number }
+  | { id: string; kind: 'blur'; box: Box; mode: BlurMode; block: number }
+  | { id: string; kind: 'spotlight'; box: Box };
+
+export type ShapeKind = Shape['kind'];
+
+export const SHAPE_KINDS: ShapeKind[] = ['arrow', 'line', 'rect', 'ellipse', 'pen', 'highlighter', 'text', 'step', 'blur', 'spotlight'];
+
+export interface Doc {
+  version: 1;
+  width: number;
+  height: number;
+  /** Bottom to top. */
+  shapes: Shape[];
+  /** Output area; `null` = whole image. */
+  crop: Box | null;
+}
+
+export type Handle = 'a' | 'b' | 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
