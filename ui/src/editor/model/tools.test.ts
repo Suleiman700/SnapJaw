@@ -1,0 +1,68 @@
+import { describe, expect, it } from 'vitest';
+import type { Shape, Style } from './types';
+import { addShape, emptyDoc, findShape } from './shapes';
+import { IDLE, begin, drag, end, preview, snap45, square } from './tools';
+
+const style: Style = { color: '#e5484d', width: 4, fontSize: 20, fill: false, blurMode: 'pixelate' };
+const rect: Shape = { id: 's1', kind: 'rect', box: { x: 10, y: 10, width: 40, height: 40 }, color: '#000', width: 4, fill: true };
+
+describe('gestures', () => {
+  it('draws a rectangle and drops tiny drafts', () => {
+    const doc = emptyDoc(200, 200);
+    const b = begin(doc, 'rect', style, { x: 10, y: 10 }, null, 2);
+    const g = drag(b.gesture, { x: 60, y: 30 }, false);
+    expect(preview(doc, g).shapes).toHaveLength(1);
+    const done = end(doc, g)!;
+    expect(done.doc.shapes[0]).toMatchObject({ kind: 'rect', box: { x: 10, y: 10, width: 50, height: 20 }, color: '#e5484d' });
+    expect(done.selected).toBe('s1');
+    const tiny = drag(begin(doc, 'rect', style, { x: 10, y: 10 }, null, 2).gesture, { x: 11, y: 11 }, false);
+    expect(end(doc, tiny)).toBeNull();
+  });
+
+  it('shift keeps squares and 45° lines', () => {
+    expect(square({ x: 0, y: 0 }, { x: 30, y: -10 })).toEqual({ x: 30, y: -30 });
+    const p = snap45({ x: 0, y: 0 }, { x: 100, y: 90 });
+    expect(p.x).toBeCloseTo(p.y);
+    const doc = emptyDoc(200, 200);
+    const g = drag(begin(doc, 'line', style, { x: 0, y: 0 }, null, 2).gesture, { x: 100, y: 3 }, true);
+    expect(end(doc, g)!.doc.shapes[0]).toMatchObject({ b: { y: 0 } });
+  });
+
+  it('pen collects points; highlighter is wider', () => {
+    const doc = emptyDoc(200, 200);
+    let g = begin(doc, 'highlighter', style, { x: 0, y: 0 }, null, 2).gesture;
+    g = drag(g, { x: 5, y: 5 }, false);
+    g = drag(g, { x: 9, y: 2 }, false);
+    const shape = end(doc, g)!.doc.shapes[0];
+    expect(shape).toMatchObject({ kind: 'highlighter', width: 20 });
+    expect(shape.kind === 'highlighter' && shape.points).toHaveLength(3);
+  });
+
+  it('select moves the shape under the pointer and resizes by handles', () => {
+    const doc = addShape(emptyDoc(200, 200), rect);
+    const moving = begin(doc, 'select', style, { x: 20, y: 20 }, null, 2);
+    expect(moving.selected).toBe('s1');
+    const moved = end(doc, drag(moving.gesture, { x: 30, y: 25 }, false))!;
+    expect(findShape(moved.doc, 's1')).toMatchObject({ box: { x: 20, y: 15 } });
+
+    const resizing = begin(doc, 'select', style, { x: 50, y: 50 }, 's1', 2);
+    expect(resizing.gesture.kind).toBe('resize');
+    const resized = end(doc, drag(resizing.gesture, { x: 90, y: 70 }, false))!;
+    expect(findShape(resized.doc, 's1')).toMatchObject({ box: { width: 80, height: 60 } });
+
+    expect(begin(doc, 'select', style, { x: 150, y: 150 }, 's1', 2)).toEqual({ gesture: IDLE, selected: null });
+    expect(end(doc, moving.gesture)).toBeNull(); // a click without moving changes nothing
+  });
+
+  it('step badges are added on click', () => {
+    const r = begin(emptyDoc(100, 100), 'step', style, { x: 40, y: 40 }, null, 2);
+    expect(r.doc!.shapes[0]).toMatchObject({ kind: 'step', at: { x: 40, y: 40 }, radius: 15 });
+    expect(r.gesture).toEqual(IDLE);
+  });
+
+  it('crop drags set the document crop', () => {
+    const doc = emptyDoc(100, 100);
+    const g = drag(begin(doc, 'crop', style, { x: 10, y: 10 }, null, 2).gesture, { x: 60.4, y: 200 }, false);
+    expect(end(doc, g)!.doc.crop).toEqual({ x: 10, y: 10, width: 50, height: 90 });
+  });
+});
