@@ -1,6 +1,6 @@
 use crate::error::{Error, Result};
 use crate::frames::FrozenFrames;
-use crate::geometry::Rect;
+use crate::geometry::{Rect, union_all};
 use image::imageops::{self, FilterType};
 use image::{Rgba, RgbaImage};
 use serde::{Deserialize, Serialize};
@@ -77,6 +77,92 @@ pub(crate) fn to_px(len: u32, scale: f64) -> u32 {
 /// Non-negative desktop offset → pixel offset at `scale`.
 pub(crate) fn offset_px(offset: i32, scale: f64) -> u32 {
     (f64::from(offset) * scale).round().max(0.0) as u32
+}
+
+/// How several selected areas are combined into one image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MultiLayout {
+    /// Keep the areas' real relative positions; gaps get `GapFill`.
+    #[default]
+    KeepPositions,
+    /// One column, top to bottom, in selection order.
+    StackVertical,
+    /// Row-major grid with ceil(sqrt(n)) columns.
+    StackGrid,
+}
+
+/// Compose several areas into one image at a single, highest-needed scale.
+pub fn compose_areas(
+    frames: &FrozenFrames,
+    areas: &[Rect],
+    layout: MultiLayout,
+    fill: GapFill,
+    padding: u32,
+) -> Result<RgbaImage> {
+    let areas: Vec<Rect> = areas.iter().copied().filter(|a| !a.is_empty()).collect();
+    if areas.is_empty() {
+        return Err(Error::EmptySelection);
+    }
+    let scale = areas
+        .iter()
+        .filter_map(|a| frames.max_scale_for(a))
+        .reduce(f64::max)
+        .ok_or(Error::OutsideScreens)?;
+    Ok(match layout {
+        MultiLayout::KeepPositions => keep_positions(frames, &areas, fill, scale),
+        MultiLayout::StackVertical => {
+            stack(&crop_each(frames, &areas, fill, scale), 1, fill, padding)
+        }
+        MultiLayout::StackGrid => {
+            let cols = (areas.len() as f64).sqrt().ceil() as usize;
+            stack(&crop_each(frames, &areas, fill, scale), cols, fill, padding)
+        }
+    })
+}
+
+fn crop_each(frames: &FrozenFrames, areas: &[Rect], fill: GapFill, scale: f64) -> Vec<RgbaImage> {
+    areas
+        .iter()
+        .map(|a| crop_at(frames, *a, fill, scale))
+        .collect()
+}
+
+fn keep_positions(frames: &FrozenFrames, areas: &[Rect], fill: GapFill, scale: f64) -> RgbaImage {
+    let bbox = union_all(areas).expect("areas is non-empty");
+    let mut out = RgbaImage::from_pixel(
+        to_px(bbox.width, scale),
+        to_px(bbox.height, scale),
+        fill.rgba(),
+    );
+    for area in areas {
+        let piece = crop_at(frames, *area, fill, scale);
+        let dx = offset_px(area.x - bbox.x, scale);
+        let dy = offset_px(area.y - bbox.y, scale);
+        imageops::replace(&mut out, &piece, i64::from(dx), i64::from(dy));
+    }
+    out
+}
+
+/// Lay pieces out row-major in `cols` columns; each cell is top-left aligned.
+fn stack(pieces: &[RgbaImage], cols: usize, fill: GapFill, padding: u32) -> RgbaImage {
+    let rows = pieces.len().div_ceil(cols);
+    let mut col_w = vec![0u32; cols];
+    let mut row_h = vec![0u32; rows];
+    for (i, p) in pieces.iter().enumerate() {
+        col_w[i % cols] = col_w[i % cols].max(p.width());
+        row_h[i / cols] = row_h[i / cols].max(p.height());
+    }
+    let width = col_w.iter().sum::<u32>() + padding * (cols as u32 - 1);
+    let height = row_h.iter().sum::<u32>() + padding * (rows as u32 - 1);
+    let mut out = RgbaImage::from_pixel(width, height, fill.rgba());
+    for (i, p) in pieces.iter().enumerate() {
+        let (c, r) = (i % cols, i / cols);
+        let x = col_w[..c].iter().sum::<u32>() + padding * c as u32;
+        let y = row_h[..r].iter().sum::<u32>() + padding * r as u32;
+        imageops::replace(&mut out, p, i64::from(x), i64::from(y));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -217,5 +303,102 @@ mod tests {
         assert_eq!(*out.get_pixel(31, 10), BLUE);
         assert_eq!(*out.get_pixel(30, 9), BLUE);
         assert_eq!(*out.get_pixel(30, 11), BLUE);
+    }
+
+    fn single_red_screen() -> FrozenFrames {
+        FrozenFrames {
+            frames: vec![mon(1, Rect::new(0, 0, 100, 100), 1, RED)],
+        }
+    }
+
+    #[test]
+    fn keep_positions_preserves_layout_and_fills_gaps() {
+        let frames = single_red_screen();
+        let areas = [Rect::new(0, 0, 10, 10), Rect::new(30, 0, 10, 10)];
+        let out = compose_areas(
+            &frames,
+            &areas,
+            MultiLayout::KeepPositions,
+            GapFill::White,
+            0,
+        )
+        .unwrap();
+        assert_eq!(out.dimensions(), (40, 10));
+        assert_eq!(*out.get_pixel(5, 5), RED);
+        assert_eq!(*out.get_pixel(15, 5), GapFill::White.rgba());
+        assert_eq!(*out.get_pixel(35, 5), RED);
+    }
+
+    #[test]
+    fn stack_vertical_sizes_and_padding() {
+        let frames = single_red_screen();
+        let areas = [Rect::new(0, 0, 10, 10), Rect::new(20, 20, 20, 5)];
+        let out = compose_areas(
+            &frames,
+            &areas,
+            MultiLayout::StackVertical,
+            GapFill::Black,
+            4,
+        )
+        .unwrap();
+        assert_eq!(out.dimensions(), (20, 19));
+        assert_eq!(*out.get_pixel(15, 5), GapFill::Black.rgba());
+        assert_eq!(*out.get_pixel(0, 12), GapFill::Black.rgba());
+        assert_eq!(*out.get_pixel(0, 14), RED);
+    }
+
+    #[test]
+    fn stack_grid_uses_square_ish_columns() {
+        let frames = single_red_screen();
+        let areas = [
+            Rect::new(0, 0, 10, 10),
+            Rect::new(20, 0, 10, 10),
+            Rect::new(40, 0, 10, 10),
+        ];
+        let out =
+            compose_areas(&frames, &areas, MultiLayout::StackGrid, GapFill::Black, 2).unwrap();
+        assert_eq!(out.dimensions(), (22, 22));
+        assert_eq!(*out.get_pixel(15, 15), GapFill::Black.rgba());
+    }
+
+    #[test]
+    fn single_area_matches_crop() {
+        let frames = single_red_screen();
+        let area = Rect::new(5, 5, 20, 10);
+        let a = compose_areas(
+            &frames,
+            &[area],
+            MultiLayout::KeepPositions,
+            GapFill::Black,
+            0,
+        )
+        .unwrap();
+        let b = crop(&frames, area, GapFill::Black).unwrap();
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn compose_rejects_empty_and_offscreen() {
+        let frames = single_red_screen();
+        assert!(matches!(
+            compose_areas(
+                &frames,
+                &[Rect::new(0, 0, 0, 0)],
+                MultiLayout::KeepPositions,
+                GapFill::Black,
+                0
+            ),
+            Err(Error::EmptySelection)
+        ));
+        assert!(matches!(
+            compose_areas(
+                &frames,
+                &[Rect::new(500, 500, 5, 5)],
+                MultiLayout::StackVertical,
+                GapFill::Black,
+                0
+            ),
+            Err(Error::OutsideScreens)
+        ));
     }
 }
