@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "editor",
-  "description": "Editor windows: their own doc's commands, clipboard, OCR (phase 2) and settings for theme.",
+  "description": "Editor windows: their own doc's commands, clipboard, OCR, pinning and settings for theme.",
   "windows": ["editor-*"],
   "permissions": [
     "core:event:default",
@@ -16,6 +16,7 @@
     "allow-copy-png",
     "allow-copy-text",
     "allow-ocr-status",
-    "allow-ocr-recognize"
+    "allow-ocr-recognize",
+    "allow-editor-pin"
   ]
 }

@@ -334,6 +334,7 @@ pub(crate) fn deliver_capture(
         state.handlers.capabilities(),
     );
     let steps = dispatch::steps(route, &settings.output, settings.history.enabled);
+    let source = composed.source;
     let cap = Captured {
         image: composed.image,
         mode: composed.mode,
@@ -424,6 +425,7 @@ pub(crate) fn deliver_capture(
                 image: cap.image,
                 history_id,
                 file_stem: stem,
+                source,
             },
         );
     }

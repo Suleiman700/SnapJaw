@@ -5,6 +5,7 @@ use crate::paths::AppPaths;
 use crate::registration::HotkeyStatus;
 use crate::session::Session;
 use image::RgbaImage;
+use snapjaw_core::geometry::Rect;
 use snapjaw_core::history::HistoryStore;
 use snapjaw_core::hotkeys::{AfterCapture, HotkeyAction};
 use snapjaw_core::settings::{Settings, SettingsStore};
@@ -18,6 +19,8 @@ pub struct Delivered {
     pub image: RgbaImage,
     pub history_id: Option<i64>,
     pub file_stem: String,
+    /// Desktop rectangle of a single area or window (pins open there).
+    pub source: Option<Rect>,
 }
 
 pub type CaptureHandler = Box<dyn Fn(&AppHandle, &Delivered) + Send + Sync>;

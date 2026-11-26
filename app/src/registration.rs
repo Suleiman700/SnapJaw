@@ -6,7 +6,7 @@ use snapjaw_core::hotkeys::{Accelerator, ConflictKind, HotkeyAction, Platform, f
 use snapjaw_core::settings::Settings;
 use std::collections::BTreeMap;
 
-/// Actions this build can run. Pin (Task 6) adds its own here.
+/// Actions this build can run. Phase 3 (scrolling) adds its own here.
 pub fn implemented(action: HotkeyAction) -> bool {
     match action {
         HotkeyAction::CaptureRegion
@@ -17,10 +17,10 @@ pub fn implemented(action: HotkeyAction) -> bool {
         | HotkeyAction::Ocr
         | HotkeyAction::ColorPicker
         | HotkeyAction::Ruler
+        | HotkeyAction::PinLast
         | HotkeyAction::OpenLast => true,
         // Until the History window exists the hotkey reports "Coming in a later version".
         HotkeyAction::OpenHistory => HISTORY_WINDOW_READY,
-        _ => false,
     }
 }
 
@@ -122,7 +122,7 @@ mod tests {
     }
 
     #[test]
-    fn phase_two_actions_are_not_available_yet() {
+    fn pin_last_registers_when_bound() {
         let s = Settings {
             hotkeys: vec![HotkeyBinding::new(
                 HotkeyAction::PinLast,
@@ -130,9 +130,11 @@ mod tests {
             )],
             ..Settings::default()
         };
-        let (reg, status) = plan(&s, Platform::Other);
-        assert!(reg.is_empty());
-        assert_eq!(status[&HotkeyAction::PinLast], HotkeyStatus::NotAvailable);
+        let (reg, _) = plan(&s, Platform::Other);
+        assert_eq!(
+            reg,
+            vec![(HotkeyAction::PinLast, "Alt+Shift+P".to_string())]
+        );
     }
 
     #[test]

@@ -22,6 +22,7 @@ pub mod output_files;
 pub mod overlay;
 pub mod paths;
 pub mod permissions;
+pub mod pin;
 pub mod preview;
 pub mod registration;
 pub mod reveal;
@@ -122,6 +123,11 @@ pub fn run() {
             clip::copy_text,
             ocr::ocr_status,
             ocr::ocr_recognize,
+            pin::pin_init,
+            pin::pin_zoom,
+            pin::pin_edit,
+            pin::pin_close,
+            pin::editor_pin,
             scrolling::scroll_progress,
             scrolling::scroll_stop,
             scrolling::scroll_cancel,
@@ -166,10 +172,12 @@ fn setup(app: &tauri::AppHandle, initial: Cli) -> Result<(), Box<dyn std::error:
     // Plan 1c: these windows take over after a capture (see dispatch::route).
     state.handlers.editor = Some(Box::new(editor::open_delivered));
     state.handlers.preview = Some(Box::new(preview::show_delivered));
+    state.handlers.pin = Some(Box::new(pin::open_delivered));
     app.manage(state);
     app.manage(docs::Docs::default());
     app.manage(preview::Preview::default());
     app.manage(ocr::Ocr::default());
+    app.manage(pin::Pins::default());
     app.manage(scrolling::ScrollControl::default());
 
     shortcuts::apply(app, &settings);

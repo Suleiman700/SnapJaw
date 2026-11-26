@@ -41,9 +41,10 @@ const CAPTURES: [(&str, &str, HotkeyAction); 8] = [
     ("ruler", "Ruler", HotkeyAction::Ruler),
 ];
 
-const WINDOWS: [(&str, &str, HotkeyAction); 2] = [
+const WINDOWS: [(&str, &str, HotkeyAction); 3] = [
     ("open_history", "Open History…", HotkeyAction::OpenHistory),
     ("open_last", "Open Last Capture", HotkeyAction::OpenLast),
+    ("pin_last", "Pin Last Capture", HotkeyAction::PinLast),
 ];
 
 /// Menu item id → action.
@@ -135,6 +136,7 @@ mod tests {
         assert_eq!(action_for("ruler"), Some(HotkeyAction::Ruler));
         assert_eq!(action_for("open_history"), Some(HotkeyAction::OpenHistory));
         assert_eq!(action_for("open_last"), Some(HotkeyAction::OpenLast));
+        assert_eq!(action_for("pin_last"), Some(HotkeyAction::PinLast));
         assert_eq!(action_for("quit"), None);
     }
 }

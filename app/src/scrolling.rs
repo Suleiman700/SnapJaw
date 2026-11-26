@@ -222,6 +222,7 @@ pub fn run(app: &AppHandle, job: Job) -> Result<(), FlowError> {
                 image,
                 mode: CaptureMode::Scrolling,
                 app: job.frontmost_app.clone(),
+                source: None,
             };
             flow::deliver_capture(
                 app,

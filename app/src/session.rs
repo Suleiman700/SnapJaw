@@ -65,6 +65,9 @@ pub struct Composed {
     pub image: RgbaImage,
     pub mode: CaptureMode,
     pub app: Option<String>,
+    /// Where a single area or window was on the desktop (desktop units), so a pin
+    /// can open in place. `None` for multi-area, screen and all-screens captures.
+    pub source: Option<Rect>,
 }
 
 /// Build the output image for `selection` from `frames` (the frozen frames, or a
@@ -87,6 +90,7 @@ pub fn compose(
                     image: crop(frames, *one, capture.gap_fill, resolution)?,
                     mode: CaptureMode::Region,
                     app: front,
+                    source: Some(*one),
                 }),
                 many => Ok(Composed {
                     image: compose_areas(
@@ -99,6 +103,7 @@ pub fn compose(
                     )?,
                     mode: CaptureMode::Multi,
                     app: front,
+                    source: None,
                 }),
             }
         }
@@ -111,6 +116,7 @@ pub fn compose(
                 image: crop(frames, w.bounds, capture.gap_fill, resolution)?,
                 mode: CaptureMode::Window,
                 app: Some(w.app_name.clone()).filter(|a| !a.is_empty()),
+                source: Some(w.bounds),
             })
         }
         Selection::Screen { monitor_id } => {
@@ -123,6 +129,7 @@ pub fn compose(
                 image: crop(frames, f.bounds, capture.gap_fill, resolution)?,
                 mode: CaptureMode::Screen,
                 app: front,
+                source: None,
             })
         }
         Selection::AllScreens => {
@@ -131,6 +138,7 @@ pub fn compose(
                 image: crop(frames, all, capture.gap_fill, resolution)?,
                 mode: CaptureMode::AllScreens,
                 app: front,
+                source: None,
             })
         }
     }
@@ -318,11 +326,13 @@ mod tests {
             (CaptureMode::Region, (20, 20))
         );
         assert_eq!(c.app.as_deref(), Some("Terminal"));
+        assert_eq!(c.source, Some(Rect::new(0, 0, 10, 10)));
         let c = run(Selection::Areas {
             rects: vec![Rect::new(0, 0, 10, 10), Rect::new(20, 0, 10, 10)],
         })
         .unwrap();
         assert_eq!(c.mode, CaptureMode::Multi);
+        assert_eq!(c.source, None);
         assert!(matches!(
             run(Selection::Areas { rects: vec![] }),
             Err(Error::EmptySelection)
@@ -335,6 +345,7 @@ mod tests {
         assert_eq!(c.mode, CaptureMode::Window);
         assert_eq!(c.image.dimensions(), (40, 20));
         assert_eq!(c.app.as_deref(), Some("Safari"));
+        assert_eq!(c.source, Some(Rect::new(10, 10, 20, 10)));
         assert!(run(Selection::Window { id: 1 }).is_err());
     }
 
