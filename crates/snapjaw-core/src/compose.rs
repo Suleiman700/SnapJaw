@@ -1,0 +1,177 @@
+use crate::error::{Error, Result};
+use crate::frames::FrozenFrames;
+use crate::geometry::Rect;
+use image::imageops::{self, FilterType};
+use image::{Rgba, RgbaImage};
+use serde::{Deserialize, Serialize};
+
+/// What fills output pixels that no monitor covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GapFill {
+    #[default]
+    Black,
+    Transparent,
+    White,
+}
+
+impl GapFill {
+    pub fn rgba(self) -> Rgba<u8> {
+        match self {
+            GapFill::Black => Rgba([0, 0, 0, 255]),
+            GapFill::Transparent => Rgba([0, 0, 0, 0]),
+            GapFill::White => Rgba([255, 255, 255, 255]),
+        }
+    }
+}
+
+/// Crop `area` (desktop coordinates) out of the frozen frames at the highest
+/// pixel density of the monitors it touches.
+pub fn crop(frames: &FrozenFrames, area: Rect, fill: GapFill) -> Result<RgbaImage> {
+    if area.is_empty() {
+        return Err(Error::EmptySelection);
+    }
+    let scale = frames.max_scale_for(&area).ok_or(Error::OutsideScreens)?;
+    Ok(crop_at(frames, area, fill, scale))
+}
+
+/// Crop `area` at an explicit output `scale`. `area` must be non-empty.
+pub(crate) fn crop_at(frames: &FrozenFrames, area: Rect, fill: GapFill, scale: f64) -> RgbaImage {
+    let mut out = RgbaImage::from_pixel(
+        to_px(area.width, scale),
+        to_px(area.height, scale),
+        fill.rgba(),
+    );
+    for frame in &frames.frames {
+        let Some(part) = frame.bounds.intersect(&area) else {
+            continue;
+        };
+        let (iw, ih) = frame.image.dimensions();
+        if iw == 0 || ih == 0 {
+            continue;
+        }
+        let fs = frame.scale();
+        let sx = offset_px(part.x - frame.bounds.x, fs).min(iw - 1);
+        let sy = offset_px(part.y - frame.bounds.y, fs).min(ih - 1);
+        let sw = to_px(part.width, fs).min(iw - sx);
+        let sh = to_px(part.height, fs).min(ih - sy);
+        let src = imageops::crop_imm(&frame.image, sx, sy, sw, sh).to_image();
+        let (dw, dh) = (to_px(part.width, scale), to_px(part.height, scale));
+        let piece = if (sw, sh) == (dw, dh) {
+            src
+        } else {
+            imageops::resize(&src, dw, dh, FilterType::Lanczos3)
+        };
+        let dx = offset_px(part.x - area.x, scale);
+        let dy = offset_px(part.y - area.y, scale);
+        imageops::replace(&mut out, &piece, i64::from(dx), i64::from(dy));
+    }
+    out
+}
+
+/// Desktop length → pixel length at `scale` (at least 1 px).
+pub(crate) fn to_px(len: u32, scale: f64) -> u32 {
+    (f64::from(len) * scale).round().max(1.0) as u32
+}
+
+/// Non-negative desktop offset → pixel offset at `scale`.
+pub(crate) fn offset_px(offset: i32, scale: f64) -> u32 {
+    (f64::from(offset) * scale).round().max(0.0) as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frames::MonitorFrame;
+    use image::{Rgba, RgbaImage};
+
+    const RED: Rgba<u8> = Rgba([255, 0, 0, 255]);
+    const BLUE: Rgba<u8> = Rgba([0, 0, 255, 255]);
+
+    fn mon(id: u32, bounds: Rect, scale: u32, color: Rgba<u8>) -> MonitorFrame {
+        MonitorFrame {
+            monitor_id: id,
+            bounds,
+            image: RgbaImage::from_pixel(bounds.width * scale, bounds.height * scale, color),
+        }
+    }
+
+    fn close(a: Rgba<u8>, b: Rgba<u8>) -> bool {
+        a.0.iter().zip(b.0.iter()).all(|(x, y)| x.abs_diff(*y) <= 2)
+    }
+
+    #[test]
+    fn crop_single_monitor_exact_pixels() {
+        let mut m = mon(1, Rect::new(0, 0, 100, 100), 1, BLUE);
+        m.image.put_pixel(10, 20, RED);
+        let frames = FrozenFrames { frames: vec![m] };
+        let out = crop(&frames, Rect::new(10, 20, 5, 5), GapFill::Black).unwrap();
+        assert_eq!(out.dimensions(), (5, 5));
+        assert_eq!(*out.get_pixel(0, 0), RED);
+        assert_eq!(*out.get_pixel(1, 1), BLUE);
+    }
+
+    #[test]
+    fn crop_hidpi_keeps_native_resolution() {
+        let frames = FrozenFrames {
+            frames: vec![mon(1, Rect::new(0, 0, 100, 50), 2, BLUE)],
+        };
+        let out = crop(&frames, Rect::new(10, 10, 20, 10), GapFill::Black).unwrap();
+        assert_eq!(out.dimensions(), (40, 20));
+    }
+
+    #[test]
+    fn crop_across_mixed_dpi_monitors_uses_highest_scale() {
+        let frames = FrozenFrames {
+            frames: vec![
+                mon(1, Rect::new(0, 0, 100, 100), 1, RED),
+                mon(2, Rect::new(100, 0, 100, 100), 2, BLUE),
+            ],
+        };
+        let out = crop(&frames, Rect::new(90, 0, 20, 10), GapFill::Black).unwrap();
+        assert_eq!(out.dimensions(), (40, 20));
+        assert!(close(*out.get_pixel(5, 5), RED));
+        assert!(close(*out.get_pixel(30, 5), BLUE));
+    }
+
+    #[test]
+    fn crop_fills_gaps_between_monitors() {
+        let frames = FrozenFrames {
+            frames: vec![
+                mon(1, Rect::new(0, 0, 100, 100), 1, RED),
+                mon(2, Rect::new(200, 0, 100, 100), 1, BLUE),
+            ],
+        };
+        let out = crop(&frames, Rect::new(50, 0, 200, 10), GapFill::Transparent).unwrap();
+        assert_eq!(out.dimensions(), (200, 10));
+        assert_eq!(*out.get_pixel(10, 5), RED);
+        assert_eq!(out.get_pixel(100, 5).0[3], 0);
+        assert_eq!(*out.get_pixel(190, 5), BLUE);
+    }
+
+    #[test]
+    fn crop_rejects_empty_and_offscreen() {
+        let frames = FrozenFrames {
+            frames: vec![mon(1, Rect::new(0, 0, 10, 10), 1, RED)],
+        };
+        assert!(matches!(
+            crop(&frames, Rect::new(0, 0, 0, 5), GapFill::Black),
+            Err(Error::EmptySelection)
+        ));
+        assert!(matches!(
+            crop(&frames, Rect::new(50, 50, 5, 5), GapFill::Black),
+            Err(Error::OutsideScreens)
+        ));
+    }
+
+    #[test]
+    fn gap_fill_colors() {
+        assert_eq!(GapFill::Black.rgba(), Rgba([0, 0, 0, 255]));
+        assert_eq!(GapFill::Transparent.rgba().0[3], 0);
+        assert_eq!(GapFill::White.rgba(), Rgba([255, 255, 255, 255]));
+        assert_eq!(
+            serde_json::to_string(&GapFill::Transparent).unwrap(),
+            "\"transparent\""
+        );
+    }
+}
