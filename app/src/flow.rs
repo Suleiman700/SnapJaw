@@ -4,6 +4,7 @@
 use crate::coords::{self, Units};
 use crate::deliver::{self, Captured};
 use crate::dispatch::{self, Outcome, SaveOutcome};
+use crate::ocr;
 use crate::overlay;
 use crate::permissions;
 use crate::registration;
@@ -12,6 +13,8 @@ use crate::session::{self, Composed, OverlayMode, Selection, Session};
 use crate::state::{AppState, Delivered, lock};
 use chrono::{DateTime, Local};
 use snapjaw_core::capture::{ScreenSource, XcapSource, frontmost_app, pickable_windows};
+use snapjaw_core::color::Rgb;
+use snapjaw_core::compose::OutputResolution;
 use snapjaw_core::filename::random_digits;
 use snapjaw_core::hotkeys::HotkeyAction;
 use snapjaw_core::settings::Settings;
@@ -126,6 +129,9 @@ fn start(app: &AppHandle, action: HotkeyAction) -> Result<(), FlowError> {
         }
         HotkeyAction::CaptureScreen => OverlayMode::Screen,
         HotkeyAction::CaptureWindow => OverlayMode::Window,
+        HotkeyAction::Ocr => OverlayMode::Ocr,
+        HotkeyAction::ColorPicker => OverlayMode::ColorPicker,
+        HotkeyAction::Ruler => OverlayMode::Ruler,
         _ => OverlayMode::Region,
     };
     let session = Session {
@@ -196,18 +202,24 @@ fn direct(
     deliver_capture(app, settings, action, composed?, at)
 }
 
+/// The open session if it is `session_id` (a stale overlay message does nothing).
+fn take_session(app: &AppHandle, session_id: u64) -> Option<Session> {
+    let state = app.state::<AppState>();
+    let mut guard = lock(&state.session);
+    match guard.take() {
+        Some(s) if s.id == session_id => Some(s),
+        other => {
+            *guard = other;
+            None
+        }
+    }
+}
+
 /// Overlay finished with `selection` for session `session_id`.
 pub fn finish(app: &AppHandle, session_id: u64, selection: Selection) {
     let state = app.state::<AppState>();
-    let session = {
-        let mut guard = lock(&state.session);
-        match guard.take() {
-            Some(s) if s.id == session_id => s,
-            other => {
-                *guard = other;
-                return;
-            }
-        }
+    let Some(session) = take_session(app, session_id) else {
+        return;
     };
     overlay::hide_all(app);
     let settings = state.settings();
@@ -238,6 +250,20 @@ pub fn finish(app: &AppHandle, session_id: u64, selection: Selection) {
             std::thread::sleep(FREEZE_OFF_SETTLE);
             XcapSource.grab_all()?
         };
+        if action == HotkeyAction::Ocr {
+            // OCR mode: the text goes to the clipboard; nothing is saved or stored.
+            let area = session::compose(
+                &frames,
+                &[],
+                None,
+                &selection,
+                &settings.capture,
+                OutputResolution::Native,
+            )?;
+            end(app);
+            ocr::copy_text_of(app, &area.image);
+            return Ok(());
+        }
         let composed = session::compose(
             &frames,
             &windows,
@@ -251,6 +277,28 @@ pub fn finish(app: &AppHandle, session_id: u64, selection: Selection) {
     })();
     if let Err(e) = result {
         fail(app, &e);
+    }
+}
+
+/// Colour-picker click in session `session_id`: copy the colour (the default
+/// format, or the other one with `alternate`) and close the overlay.
+pub fn pick_color(app: &AppHandle, session_id: u64, color: Rgb, alternate: bool) {
+    if take_session(app, session_id).is_none() {
+        return;
+    }
+    overlay::hide_all(app);
+    end(app);
+    let format = app.state::<AppState>().settings().capture.color_format;
+    let format = if alternate { format.other() } else { format };
+    let text = color.format(format);
+    // Picked colours are not private (see Global Constraints).
+    tracing::info!(color = %text, "colour picked");
+    match app.clipboard().write_text(text.clone()) {
+        Ok(()) => toast(app, &format!("Copied {text}")),
+        Err(e) => {
+            tracing::warn!(error = %e, "clipboard write failed");
+            toast(app, "Could not copy to the clipboard.");
+        }
     }
 }
 

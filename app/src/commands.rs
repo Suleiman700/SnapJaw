@@ -7,6 +7,7 @@ use crate::registration::HotkeyStatus;
 use crate::session::{OverlayInit, Selection};
 use crate::startup;
 use crate::state::{AppState, lock};
+use snapjaw_core::color::Rgb;
 use snapjaw_core::hotkeys::HotkeyAction;
 use snapjaw_core::settings::Settings;
 use std::collections::BTreeMap;
@@ -51,6 +52,12 @@ pub fn overlay_ready(
 #[tauri::command]
 pub fn overlay_finish(app: AppHandle, session_id: u64, selection: Selection) {
     std::thread::spawn(move || flow::finish(&app, session_id, selection));
+}
+
+/// Colour-picker click: copy `color` (Shift held: the other format) and close.
+#[tauri::command]
+pub fn overlay_pick_color(app: AppHandle, session_id: u64, color: Rgb, alternate: bool) {
+    std::thread::spawn(move || flow::pick_color(&app, session_id, color, alternate));
 }
 
 #[tauri::command]

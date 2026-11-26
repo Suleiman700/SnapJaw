@@ -13,6 +13,9 @@ Commands:
   capture screen        The screen under the cursor
   capture all-screens   Every screen in one image
   capture scrolling     Drag over an area; SnapJaw scrolls it into one tall image
+  capture ocr           Select an area and copy its text
+  capture color         Click a pixel and copy its colour
+  capture ruler         Measure on screen
   help                  Show this help
   version               Show the version
 
@@ -58,6 +61,9 @@ fn capture_action(mode: &str) -> Option<HotkeyAction> {
         "screen" => HotkeyAction::CaptureScreen,
         "all-screens" | "all" => HotkeyAction::CaptureAllScreens,
         "scrolling" | "scroll" => HotkeyAction::ScrollingCapture,
+        "ocr" | "text" => HotkeyAction::Ocr,
+        "color" | "color-picker" | "colour" => HotkeyAction::ColorPicker,
+        "ruler" => HotkeyAction::Ruler,
         _ => return None,
     })
 }
@@ -100,6 +106,12 @@ mod tests {
             p(&["capture", "scroll"]),
             Cli::Capture(HotkeyAction::ScrollingCapture)
         );
+        assert_eq!(p(&["capture", "ocr"]), Cli::Capture(HotkeyAction::Ocr));
+        assert_eq!(
+            p(&["capture", "color"]),
+            Cli::Capture(HotkeyAction::ColorPicker)
+        );
+        assert_eq!(p(&["capture", "ruler"]), Cli::Capture(HotkeyAction::Ruler));
     }
 
     #[test]

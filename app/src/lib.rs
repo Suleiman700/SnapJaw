@@ -81,6 +81,7 @@ pub fn run() {
             commands::overlay_ready,
             commands::overlay_finish,
             commands::overlay_cancel,
+            commands::overlay_pick_color,
             commands::get_settings,
             commands::save_settings,
             commands::hotkey_status,

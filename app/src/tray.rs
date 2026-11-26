@@ -10,7 +10,7 @@ use tauri::tray::TrayIconBuilder;
 
 pub const TRAY_ID: &str = "main";
 
-const CAPTURES: [(&str, &str, HotkeyAction); 5] = [
+const CAPTURES: [(&str, &str, HotkeyAction); 8] = [
     (
         "capture_region",
         "Capture Region",
@@ -36,6 +36,9 @@ const CAPTURES: [(&str, &str, HotkeyAction); 5] = [
         "Scrolling Capture",
         HotkeyAction::ScrollingCapture,
     ),
+    ("ocr", "Recognize Text", HotkeyAction::Ocr),
+    ("color_picker", "Pick Color", HotkeyAction::ColorPicker),
+    ("ruler", "Ruler", HotkeyAction::Ruler),
 ];
 
 const WINDOWS: [(&str, &str, HotkeyAction); 2] = [
@@ -127,6 +130,9 @@ mod tests {
             action_for("capture_scrolling"),
             Some(HotkeyAction::ScrollingCapture)
         );
+        assert_eq!(action_for("ocr"), Some(HotkeyAction::Ocr));
+        assert_eq!(action_for("color_picker"), Some(HotkeyAction::ColorPicker));
+        assert_eq!(action_for("ruler"), Some(HotkeyAction::Ruler));
         assert_eq!(action_for("open_history"), Some(HotkeyAction::OpenHistory));
         assert_eq!(action_for("open_last"), Some(HotkeyAction::OpenLast));
         assert_eq!(action_for("quit"), None);

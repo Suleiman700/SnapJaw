@@ -7,6 +7,7 @@ use chrono::{DateTime, Local};
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 use snapjaw_core::capture::{WindowInfo, window_at};
+use snapjaw_core::color::ColorFormat;
 use snapjaw_core::compose::{OutputResolution, compose_areas, crop};
 use snapjaw_core::error::{Error, Result};
 use snapjaw_core::frames::FrozenFrames;
@@ -22,6 +23,12 @@ pub enum OverlayMode {
     Region,
     Window,
     Screen,
+    /// Select an area; its text is copied (phase 2).
+    Ocr,
+    /// Click a pixel; its colour is copied (phase 2).
+    ColorPicker,
+    /// Drag to measure; nothing is captured (phase 2).
+    Ruler,
 }
 
 pub struct Session {
@@ -180,6 +187,8 @@ pub struct OverlayInit {
     pub monitors: Vec<IdRect>,
     pub multi: bool,
     pub magnifier_zoom: u8,
+    /// What a colour-picker click copies (Shift+click: the other format).
+    pub color_format: ColorFormat,
     /// Scrolling capture: one live area; the overlay shows a hint.
     pub scrolling: bool,
 }
@@ -222,6 +231,7 @@ impl Session {
                 && self.overlay == OverlayMode::Region
                 && self.action != HotkeyAction::ScrollingCapture,
             magnifier_zoom: capture.magnifier_zoom,
+            color_format: capture.color_format,
             scrolling: self.action == HotkeyAction::ScrollingCapture,
         })
     }
@@ -394,9 +404,11 @@ mod tests {
         assert_eq!(init.windows.len(), 1);
         assert_eq!(init.monitors.len(), 2);
         assert!(!init.multi, "multi-capture applies to region mode only");
+        assert_eq!(init.color_format, ColorFormat::Hex);
         let json = serde_json::to_string(&init).unwrap();
         assert!(!json.contains("Safari") && !json.contains("private"));
         assert!(json.contains("\"sessionId\":42"));
+        assert!(json.contains("\"colorFormat\":\"hex\""));
 
         let region = session(OverlayMode::Region, false)
             .overlay_init(1, &cap, Units::Physical, true)
@@ -432,6 +444,29 @@ mod tests {
             .overlay_init(0, &cap, Units::Points, false)
             .unwrap();
         assert!(!region.scrolling);
+    }
+
+    #[test]
+    fn tool_modes_serialize_and_never_multi() {
+        assert_eq!(
+            serde_json::to_string(&OverlayMode::ColorPicker).unwrap(),
+            r#""color_picker""#
+        );
+        let cap = CaptureSettings {
+            multi_capture: true,
+            ..CaptureSettings::default()
+        };
+        for mode in [
+            OverlayMode::Ocr,
+            OverlayMode::ColorPicker,
+            OverlayMode::Ruler,
+        ] {
+            let init = session(mode, true)
+                .overlay_init(0, &cap, Units::Points, false)
+                .unwrap();
+            assert!(!init.multi, "{mode:?}");
+            assert!(init.windows.is_empty());
+        }
     }
 
     #[test]

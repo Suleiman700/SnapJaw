@@ -6,6 +6,7 @@ pub const COMMANDS: &[&str] = &[
     "overlay_ready",
     "overlay_finish",
     "overlay_cancel",
+    "overlay_pick_color",
     "get_settings",
     "save_settings",
     "hotkey_status",

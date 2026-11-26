@@ -6,8 +6,7 @@ use snapjaw_core::hotkeys::{Accelerator, ConflictKind, HotkeyAction, Platform, f
 use snapjaw_core::settings::Settings;
 use std::collections::BTreeMap;
 
-/// Actions this build can run. Phase 2 (OCR, pin, colour picker, ruler) adds
-/// theirs here.
+/// Actions this build can run. Pin (Task 6) adds its own here.
 pub fn implemented(action: HotkeyAction) -> bool {
     match action {
         HotkeyAction::CaptureRegion
@@ -15,6 +14,9 @@ pub fn implemented(action: HotkeyAction) -> bool {
         | HotkeyAction::CaptureScreen
         | HotkeyAction::CaptureAllScreens
         | HotkeyAction::ScrollingCapture
+        | HotkeyAction::Ocr
+        | HotkeyAction::ColorPicker
+        | HotkeyAction::Ruler
         | HotkeyAction::OpenLast => true,
         // Until the History window exists the hotkey reports "Coming in a later version".
         HotkeyAction::OpenHistory => HISTORY_WINDOW_READY,
@@ -102,6 +104,21 @@ mod tests {
         }
         assert_eq!(reg, expected);
         assert_eq!(status[&HotkeyAction::Ocr], HotkeyStatus::Unbound);
+    }
+
+    #[test]
+    fn tools_register_when_bound() {
+        let s = Settings {
+            hotkeys: vec![
+                HotkeyBinding::new(HotkeyAction::Ocr, Some("Alt+Shift+O")),
+                HotkeyBinding::new(HotkeyAction::ColorPicker, Some("Alt+Shift+C")),
+                HotkeyBinding::new(HotkeyAction::Ruler, Some("Alt+Shift+R")),
+            ],
+            ..Settings::default()
+        };
+        let (reg, status) = plan(&s, Platform::Other);
+        assert_eq!(reg.len(), 3);
+        assert!(status.is_empty());
     }
 
     #[test]

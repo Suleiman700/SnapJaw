@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "overlay",
-  "description": "Capture overlays: events, focusing the overlay under the pointer, and the overlay's own commands.",
+  "description": "Capture overlays: events, focusing the overlay under the pointer, and the overlay's own commands (incl. the colour picker).",
   "windows": ["overlay-*"],
   "permissions": [
     "core:event:default",
@@ -9,6 +9,7 @@
     "allow-overlay-init",
     "allow-overlay-ready",
     "allow-overlay-finish",
-    "allow-overlay-cancel"
+    "allow-overlay-cancel",
+    "allow-overlay-pick-color"
   ]
 }
