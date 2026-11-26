@@ -76,7 +76,7 @@ pub struct OutputSettings {
     pub default_action: AfterCapture,
     pub copy_to_clipboard: bool,
     pub save_to_file: bool,
-    /// `None` = OS Pictures folder + "SnapJaw" (resolved by the app).
+    /// `None` = not chosen yet; the app asks for a folder on every file save until one is chosen.
     pub save_folder: Option<PathBuf>,
     pub filename_pattern: String,
     pub format: ImageFormat,
@@ -304,7 +304,7 @@ mod tests {
         assert_eq!(s.capture.gap_fill, GapFill::Black);
         assert_eq!(s.capture.multi_layout, MultiLayout::KeepPositions);
         assert_eq!(s.capture.stack_padding, 8);
-        assert_eq!(s.output.filename_pattern, "SnapJaw {date} {time}");
+        assert_eq!(s.output.filename_pattern, "{app}_{stamp}_{rand}");
         assert_eq!(s.output.jpeg_quality, 90);
         assert_eq!(s.history.max_age_days, Some(30));
         assert_eq!(s.history.max_size_mb, Some(2048));

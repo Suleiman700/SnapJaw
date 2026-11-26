@@ -1,7 +1,8 @@
 //! Capture history: image files on disk + SQLite index with FTS5 search.
 //!
-//! Layout under the chosen root: `history.db` plus `MM-YYYY/<id>.png` and
-//! `MM-YYYY/<id>.thumb.png` (month from `created_at`, UTC). The root is restricted
+//! Layout under the chosen root: `history.db` plus `MM-YYYY/<stem>.png` and
+//! `MM-YYYY/<stem>.thumb.png` (month from `created_at`, UTC; `<stem>` is the
+//! caller's file name, numbered `(2)`, `(3)` on collision, or the id if unusable). The root is restricted
 //! to the current user only when this module creates it; folders the user picked
 //! and their permissions are never changed. Month folders created here are
 //! restricted to the current user.
@@ -27,7 +28,8 @@ CREATE TABLE IF NOT EXISTS captures (
     notes       TEXT    NOT NULL DEFAULT '',
     ocr_text    TEXT    NOT NULL DEFAULT '',
     starred     INTEGER NOT NULL DEFAULT 0,
-    size_bytes  INTEGER NOT NULL
+    size_bytes  INTEGER NOT NULL,
+    app         TEXT
 );
 CREATE INDEX IF NOT EXISTS captures_created ON captures(created_at);
 CREATE VIRTUAL TABLE IF NOT EXISTS captures_fts
@@ -46,7 +48,7 @@ PRAGMA user_version = 1;
 ";
 
 const COLUMNS: &str = "c.id, c.created_at, c.mode, c.width, c.height, c.image_path, c.thumb_path, \
-                       c.annotations, c.notes, c.ocr_text, c.starred, c.size_bytes";
+                       c.annotations, c.notes, c.ocr_text, c.starred, c.size_bytes, c.app";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CaptureRecord {
@@ -64,6 +66,8 @@ pub struct CaptureRecord {
     pub ocr_text: String,
     pub starred: bool,
     pub size_bytes: u64,
+    /// Raw name of the captured app, for display.
+    pub app: Option<String>,
 }
 
 pub struct NewCapture<'a> {
@@ -73,6 +77,10 @@ pub struct NewCapture<'a> {
     pub height: u32,
     pub image_png: &'a [u8],
     pub thumb_png: &'a [u8],
+    /// Already-expanded file name without extension (same stem as the saved file).
+    pub file_stem: &'a str,
+    /// Raw name of the captured app, stored for display.
+    pub app: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,10 +122,11 @@ impl HistoryStore {
     /// If `root` does not exist it is created and restricted to the current user.
     /// A folder the user already picked keeps its permissions untouched.
     pub fn open(root: &Path) -> Result<Self> {
-        if !root.exists() {
-            fs::create_dir_all(root)?;
-            restrict_to_user(root)?;
+        // Ownership is decided by the creation call itself, never by `exists()`.
+        if let Some(parent) = root.parent().filter(|p| !p.as_os_str().is_empty()) {
+            fs::create_dir_all(parent)?;
         }
+        create_owned_dir(root)?;
         let conn = Connection::open(root.join("history.db"))?;
         conn.execute_batch(SCHEMA)?;
         Ok(Self {
@@ -136,21 +145,22 @@ impl HistoryStore {
         // Month folder `MM-YYYY` (UTC). Only a folder created here is restricted to the user.
         let rel_dir = PathBuf::from(format!("{:02}-{:04}", when.month(), when.year()));
         let month_dir = self.root.join(&rel_dir);
-        if !month_dir.exists() {
-            fs::create_dir_all(&month_dir)?;
-            restrict_to_user(&month_dir)?;
-        }
+        create_owned_dir(&month_dir)?;
         let size = (new.image_png.len() + new.thumb_png.len()) as i64;
 
         let tx = self.conn.transaction()?;
         tx.execute(
-            "INSERT INTO captures (created_at, mode, width, height, image_path, thumb_path, size_bytes)
-             VALUES (?1, ?2, ?3, ?4, '', '', ?5)",
-            params![new.created_at, new.mode.as_str(), new.width, new.height, size],
+            "INSERT INTO captures (created_at, mode, width, height, image_path, thumb_path, size_bytes, app)
+             VALUES (?1, ?2, ?3, ?4, '', '', ?5, ?6)",
+            params![new.created_at, new.mode.as_str(), new.width, new.height, size, new.app],
         )?;
         let id = tx.last_insert_rowid();
-        let image_rel = rel_dir.join(format!("{id}.png"));
-        let thumb_rel = rel_dir.join(format!("{id}.thumb.png"));
+        let stem = if stem_is_safe(new.file_stem) {
+            new.file_stem.to_string()
+        } else {
+            id.to_string()
+        };
+        let (image_rel, thumb_rel) = free_names(&self.root, &rel_dir, &stem);
         let image_abs = self.root.join(&image_rel);
         let thumb_abs = self.root.join(&thumb_rel);
         let written = fs::write(&image_abs, new.image_png)
@@ -286,6 +296,39 @@ impl HistoryStore {
     }
 }
 
+/// Creates `dir` (its parent must exist). Only a folder created here is restricted to the
+/// user; one that already exists keeps its permissions.
+fn create_owned_dir(dir: &Path) -> Result<()> {
+    match fs::create_dir(dir) {
+        Ok(()) => restrict_to_user(dir),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// A stem must be a single plain file name component.
+fn stem_is_safe(stem: &str) -> bool {
+    !stem.is_empty() && stem != "." && stem != ".." && !stem.contains(['/', '\\'])
+}
+
+/// First `<stem>[ (N)].png` / `.thumb.png` pair where neither file exists yet.
+fn free_names(root: &Path, rel_dir: &Path, stem: &str) -> (PathBuf, PathBuf) {
+    (1u32..)
+        .map(|i| {
+            let name = if i == 1 {
+                stem.to_string()
+            } else {
+                format!("{stem} ({i})")
+            };
+            (
+                rel_dir.join(format!("{name}.png")),
+                rel_dir.join(format!("{name}.thumb.png")),
+            )
+        })
+        .find(|(img, th)| !root.join(img).exists() && !root.join(th).exists())
+        .expect("unbounded range always finds a free name")
+}
+
 /// Writes the stored paths and commits. On any error the transaction is dropped (rolled back).
 fn link_paths(
     tx: rusqlite::Transaction<'_>,
@@ -344,6 +387,7 @@ fn record_from_row(root: &Path, row: &rusqlite::Row<'_>) -> rusqlite::Result<Cap
         ocr_text: row.get(9)?,
         starred: row.get::<_, i64>(10)? != 0,
         size_bytes: row.get::<_, i64>(11)? as u64,
+        app: row.get(12)?,
     })
 }
 
@@ -405,6 +449,8 @@ pub(crate) mod tests {
             height: 3,
             image_png: b"img",
             thumb_png: b"th",
+            file_stem: "shot",
+            app: Some("Test App"),
         })
         .unwrap()
     }
@@ -413,15 +459,77 @@ pub(crate) mod tests {
     fn insert_writes_files_and_record() {
         let (_d, mut s) = store();
         let r = add(&mut s, T, CaptureMode::Region);
-        assert!(r.image_path.ends_with(format!("11-2026/{}.png", r.id)));
-        assert!(
-            r.thumb_path
-                .ends_with(format!("11-2026/{}.thumb.png", r.id))
-        );
+        assert!(r.image_path.ends_with("11-2026/shot.png"));
+        assert!(r.thumb_path.ends_with("11-2026/shot.thumb.png"));
+        assert_eq!(r.app.as_deref(), Some("Test App"));
         assert_eq!(std::fs::read(&r.image_path).unwrap(), b"img");
         assert_eq!(r.size_bytes, 5);
         assert_eq!((r.width, r.height, r.mode), (4, 3, CaptureMode::Region));
         assert_eq!(s.get(r.id).unwrap(), Some(r));
+    }
+
+    fn insert_stem(s: &mut HistoryStore, stem: &str) -> CaptureRecord {
+        s.insert(NewCapture {
+            created_at: T,
+            mode: CaptureMode::Region,
+            width: 4,
+            height: 3,
+            image_png: b"img",
+            thumb_png: b"th",
+            file_stem: stem,
+            app: None,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn same_stem_gets_numbered_suffix_on_both_files() {
+        let (_d, mut s) = store();
+        let a = insert_stem(&mut s, "shot");
+        let b = insert_stem(&mut s, "shot");
+        assert!(a.image_path.ends_with("11-2026/shot.png"));
+        assert!(a.thumb_path.ends_with("11-2026/shot.thumb.png"));
+        assert!(b.image_path.ends_with("11-2026/shot (2).png"));
+        assert!(b.thumb_path.ends_with("11-2026/shot (2).thumb.png"));
+        assert_eq!(b.app, None);
+    }
+
+    #[test]
+    fn existing_thumb_name_also_forces_suffix() {
+        let (_d, mut s) = store();
+        let month = s.root().join("11-2026");
+        std::fs::create_dir(&month).unwrap();
+        std::fs::write(month.join("shot.thumb.png"), b"x").unwrap();
+        let r = insert_stem(&mut s, "shot");
+        assert!(r.image_path.ends_with("11-2026/shot (2).png"));
+        assert!(r.thumb_path.ends_with("11-2026/shot (2).thumb.png"));
+    }
+
+    #[test]
+    fn unsafe_stems_fall_back_to_id() {
+        let (_d, mut s) = store();
+        for stem in ["../evil", "a\\b", "", ".", ".."] {
+            let r = insert_stem(&mut s, stem);
+            assert!(r.image_path.ends_with(format!("11-2026/{}.png", r.id)));
+            assert!(
+                r.thumb_path
+                    .ends_with(format!("11-2026/{}.thumb.png", r.id))
+            );
+        }
+        assert!(!s.root().join("evil.png").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn existing_month_folder_permissions_are_untouched() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_d, mut s) = store();
+        let month = s.root().join("11-2026");
+        std::fs::create_dir(&month).unwrap();
+        std::fs::set_permissions(&month, std::fs::Permissions::from_mode(0o755)).unwrap();
+        add(&mut s, T, CaptureMode::Region);
+        let mode = std::fs::metadata(&month).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755);
     }
 
     #[cfg(unix)]
@@ -660,6 +768,8 @@ pub(crate) mod tests {
             height: 3,
             image_png: b"img",
             thumb_png: b"th",
+            file_stem: "shot",
+            app: None,
         });
         assert!(res.is_err());
         assert_eq!(
