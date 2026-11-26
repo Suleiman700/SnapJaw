@@ -22,3 +22,13 @@ Smoke test of the capture library on a real desktop:
 On macOS these need Screen Recording permission for your terminal (or for SnapJaw).
 
 CLI (forwards to the running app): `snapjaw capture region|window|screen|all-screens`.
+
+## Test the app on macOS
+
+    scripts/dev-bundle.sh --open
+
+This builds a debug `SnapJaw.app`, signs it and opens it. Create a self-signed
+"SnapJaw Local Dev" code-signing certificate once (Keychain Access → Certificate
+Assistant → Create a Certificate, type Code Signing) so Screen Recording permission
+survives rebuilds. Without it the build is signed ad-hoc and macOS asks again after
+every rebuild.
