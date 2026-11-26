@@ -242,6 +242,7 @@ Approved by the owner on 2026-11-26. Adding anything else requires new approval.
 | UI | `svelte`, `vite`, `typescript`, `@tauri-apps/api`, `vitest` | MIT / Apache-2.0 |
 | Dates | `chrono` (approved 2026-11-26) | MIT/Apache-2.0 |
 | Tests only | `tempfile` (approved 2026-11-26) | MIT/Apache-2.0 |
+| Linux media pause | `playerctl` CLI (user-installed, not bundled; approved 2026-11-26) | LGPL-3.0 |
 | Dialogs | `tauri-plugin-dialog` (approved 2026-11-26) | MIT/Apache-2.0 |
 | Logging | `tracing-subscriber` (approved 2026-11-26) | MIT |
 | Build/UI tooling | `@tauri-apps/cli`, `@sveltejs/vite-plugin-svelte`, JS bindings of approved Tauri plugins (approved 2026-11-26) | MIT/Apache-2.0 |
