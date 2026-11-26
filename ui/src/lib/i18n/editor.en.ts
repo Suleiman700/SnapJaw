@@ -41,7 +41,7 @@ export const editor = {
   'editor.notesPlaceholder': 'Notes are saved with this capture and searchable in History.',
   'editor.notesNoHistory': 'History is off, so notes are not kept after closing.',
   'editor.ocr': 'Text (OCR)',
-  'editor.ocrLater': 'Text recognition arrives in a later version of SnapJaw.',
+  'editor.ocrUnavailable': 'Text recognition is not available on this computer.',
   'editor.ocrRun': 'Recognize text',
   'editor.ocrScope': 'Uses the cropped area if there is one, otherwise the whole image.',
   'editor.ocrCopy': 'Copy text',

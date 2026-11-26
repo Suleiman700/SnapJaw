@@ -56,7 +56,7 @@
   let busy = $state(false);
   let panelOpen = $state(true);
   let confirmDelete = $state(false);
-  let ocr = $state<api.OcrStatus>({ available: false });
+  let ocr = $state<api.OcrStatus>({ available: false, message: null });
   let text = $state<TextEdit | null>(null);
   let canvas = $state<HTMLCanvasElement>();
   let textArea = $state<HTMLTextAreaElement>();
@@ -441,7 +441,7 @@
       hist = start(parseDoc(i.annotations, i.width, i.height));
       notes = i.notes;
       init = i;
-      ocr = await api.ocrStatus().catch(() => ({ available: false }));
+      ocr = await api.ocrStatus().catch(() => ({ available: false, message: null }));
     } catch {
       failed = true;
     }

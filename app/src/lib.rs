@@ -168,6 +168,7 @@ fn setup(app: &tauri::AppHandle, initial: Cli) -> Result<(), Box<dyn std::error:
     app.manage(state);
     app.manage(docs::Docs::default());
     app.manage(preview::Preview::default());
+    app.manage(ocr::Ocr::default());
     app.manage(scrolling::ScrollControl::default());
 
     shortcuts::apply(app, &settings);

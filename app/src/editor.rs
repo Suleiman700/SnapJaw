@@ -197,7 +197,7 @@ pub fn editor_init(window: WebviewWindow, docs: State<'_, Docs>) -> Option<Edito
 }
 
 /// Write to the history item, treating "already deleted" as nothing to do.
-fn store_in_history(
+pub(crate) fn store_in_history(
     app: &AppHandle,
     history_id: Option<i64>,
     write: impl FnOnce(&HistoryStore, i64) -> snapjaw_core::Result<()>,

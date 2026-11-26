@@ -46,7 +46,7 @@
   <section>
     <h3>{t('editor.ocr')}</h3>
     {#if !ocr.available}
-      <p class="muted">{t('editor.ocrLater')}</p>
+      <p class="muted">{ocr.message ?? t('editor.ocrUnavailable')}</p>
       <button disabled>{t('editor.ocrRun')}</button>
     {:else}
       <p class="muted">{t('editor.ocrScope')}</p>

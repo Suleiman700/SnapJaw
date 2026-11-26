@@ -20,6 +20,8 @@ export type SaveReply = { status: 'saved' } | { status: 'no_folder' } | { status
 
 export interface OcrStatus {
   available: boolean;
+  /** Why OCR is unavailable and what to do (from Rust). */
+  message: string | null;
 }
 
 export type EditorAction = 'copy' | 'save' | 'saveAs' | 'reveal' | 'delete';
