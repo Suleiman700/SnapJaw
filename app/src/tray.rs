@@ -10,7 +10,7 @@ use tauri::tray::TrayIconBuilder;
 
 pub const TRAY_ID: &str = "main";
 
-const CAPTURES: [(&str, &str, HotkeyAction); 4] = [
+const CAPTURES: [(&str, &str, HotkeyAction); 5] = [
     (
         "capture_region",
         "Capture Region",
@@ -30,6 +30,11 @@ const CAPTURES: [(&str, &str, HotkeyAction); 4] = [
         "capture_all",
         "Capture All Screens",
         HotkeyAction::CaptureAllScreens,
+    ),
+    (
+        "capture_scrolling",
+        "Scrolling Capture",
+        HotkeyAction::ScrollingCapture,
     ),
 ];
 
@@ -117,6 +122,10 @@ mod tests {
         assert_eq!(
             action_for("capture_all"),
             Some(HotkeyAction::CaptureAllScreens)
+        );
+        assert_eq!(
+            action_for("capture_scrolling"),
+            Some(HotkeyAction::ScrollingCapture)
         );
         assert_eq!(action_for("open_history"), Some(HotkeyAction::OpenHistory));
         assert_eq!(action_for("open_last"), Some(HotkeyAction::OpenLast));

@@ -7,6 +7,7 @@ use crate::dispatch::{self, Outcome, SaveOutcome};
 use crate::overlay;
 use crate::permissions;
 use crate::registration;
+use crate::scrolling;
 use crate::session::{self, Composed, OverlayMode, Selection, Session};
 use crate::state::{AppState, Delivered, lock};
 use chrono::{DateTime, Local};
@@ -65,6 +66,10 @@ fn start(app: &AppHandle, action: HotkeyAction) -> Result<(), FlowError> {
     let state = app.state::<AppState>();
     let settings = state.settings();
     if !permissions::ensure_screen_capture(app) {
+        end(app);
+        return Ok(());
+    }
+    if action == HotkeyAction::ScrollingCapture && !permissions::ensure_scrolling(app) {
         end(app);
         return Ok(());
     }
@@ -215,6 +220,17 @@ pub fn finish(app: &AppHandle, session_id: u64, selection: Selection) {
         started_at,
         ..
     } = session;
+    if action == HotkeyAction::ScrollingCapture {
+        // Scrolling capture grabs the live area itself, many times.
+        let monitors: Vec<_> = frames.frames.iter().map(|f| f.bounds).collect();
+        let result =
+            scrolling::Job::new(&selection, &monitors, settings, frontmost_app, started_at)
+                .and_then(|job| scrolling::run(app, job));
+        if let Err(e) = result {
+            fail(app, &e);
+        }
+        return;
+    }
     let result = (|| {
         let frames = if frozen {
             frames

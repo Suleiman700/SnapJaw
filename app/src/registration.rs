@@ -6,14 +6,15 @@ use snapjaw_core::hotkeys::{Accelerator, ConflictKind, HotkeyAction, Platform, f
 use snapjaw_core::settings::Settings;
 use std::collections::BTreeMap;
 
-/// Actions this build can run. Phase 2 (OCR, pin, colour picker, ruler) and phase 3
-/// (scrolling) add theirs here.
+/// Actions this build can run. Phase 2 (OCR, pin, colour picker, ruler) adds
+/// theirs here.
 pub fn implemented(action: HotkeyAction) -> bool {
     match action {
         HotkeyAction::CaptureRegion
         | HotkeyAction::CaptureWindow
         | HotkeyAction::CaptureScreen
         | HotkeyAction::CaptureAllScreens
+        | HotkeyAction::ScrollingCapture
         | HotkeyAction::OpenLast => true,
         // Until the History window exists the hotkey reports "Coming in a later version".
         HotkeyAction::OpenHistory => HISTORY_WINDOW_READY,
@@ -143,6 +144,24 @@ mod tests {
         })
         .unwrap();
         assert_eq!(json, r#"{"status":"conflict","with":"capture_region"}"#);
+    }
+
+    #[test]
+    fn scrolling_capture_registers_when_bound() {
+        assert!(implemented(HotkeyAction::ScrollingCapture));
+        let s = Settings {
+            hotkeys: vec![HotkeyBinding::new(
+                HotkeyAction::ScrollingCapture,
+                Some("Alt+Shift+5"),
+            )],
+            ..Settings::default()
+        };
+        let (reg, status) = plan(&s, Platform::Other);
+        assert_eq!(
+            reg,
+            vec![(HotkeyAction::ScrollingCapture, "Alt+Shift+5".to_string())]
+        );
+        assert!(!status.contains_key(&HotkeyAction::ScrollingCapture));
     }
 
     #[test]

@@ -180,6 +180,8 @@ pub struct OverlayInit {
     pub monitors: Vec<IdRect>,
     pub multi: bool,
     pub magnifier_zoom: u8,
+    /// Scrolling capture: one live area; the overlay shows a hint.
+    pub scrolling: bool,
 }
 
 impl Session {
@@ -216,8 +218,11 @@ impl Session {
                 .iter()
                 .map(|m| IdRect::new(m.monitor_id, m.bounds))
                 .collect(),
-            multi: capture.multi_capture && self.overlay == OverlayMode::Region,
+            multi: capture.multi_capture
+                && self.overlay == OverlayMode::Region
+                && self.action != HotkeyAction::ScrollingCapture,
             magnifier_zoom: capture.magnifier_zoom,
+            scrolling: self.action == HotkeyAction::ScrollingCapture,
         })
     }
 }
@@ -404,6 +409,29 @@ mod tests {
                 .overlay_init(5, &cap, Units::Points, false)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn scrolling_overlay_picks_one_live_area() {
+        let cap = CaptureSettings {
+            multi_capture: true,
+            ..CaptureSettings::default()
+        };
+        let mut s = session(OverlayMode::Region, false);
+        s.action = HotkeyAction::ScrollingCapture;
+        let init = s.overlay_init(0, &cap, Units::Points, false).unwrap();
+        assert!(init.scrolling);
+        assert!(!init.multi, "scrolling capture takes a single area");
+        assert_eq!(init.frame_url, None);
+        assert!(
+            serde_json::to_string(&init)
+                .unwrap()
+                .contains("\"scrolling\":true")
+        );
+        let region = session(OverlayMode::Region, false)
+            .overlay_init(0, &cap, Units::Points, false)
+            .unwrap();
+        assert!(!region.scrolling);
     }
 
     #[test]

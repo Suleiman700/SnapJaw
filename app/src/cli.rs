@@ -12,6 +12,7 @@ Commands:
   capture window        Click a window
   capture screen        The screen under the cursor
   capture all-screens   Every screen in one image
+  capture scrolling     Drag over an area; SnapJaw scrolls it into one tall image
   help                  Show this help
   version               Show the version
 
@@ -56,6 +57,7 @@ fn capture_action(mode: &str) -> Option<HotkeyAction> {
         "window" => HotkeyAction::CaptureWindow,
         "screen" => HotkeyAction::CaptureScreen,
         "all-screens" | "all" => HotkeyAction::CaptureAllScreens,
+        "scrolling" | "scroll" => HotkeyAction::ScrollingCapture,
         _ => return None,
     })
 }
@@ -89,6 +91,14 @@ mod tests {
         assert_eq!(
             p(&["capture", "all"]),
             Cli::Capture(HotkeyAction::CaptureAllScreens)
+        );
+        assert_eq!(
+            p(&["capture", "scrolling"]),
+            Cli::Capture(HotkeyAction::ScrollingCapture)
+        );
+        assert_eq!(
+            p(&["capture", "scroll"]),
+            Cli::Capture(HotkeyAction::ScrollingCapture)
         );
     }
 
