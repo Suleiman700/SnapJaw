@@ -2,7 +2,9 @@
 //! and applying settings changes.
 
 use crate::paths::AppPaths;
+use crate::shortcuts;
 use crate::state::{AppState, lock};
+use crate::tray;
 use chrono::Local;
 use snapjaw_core::history::{HistoryStore, PurgePolicy};
 use snapjaw_core::settings::{Settings, SettingsStore};
@@ -111,6 +113,30 @@ pub fn first_run(app: &AppHandle) {
         tracing::warn!(error = %e, "settings could not be saved");
     }
 }
+/// Apply what changed between `old` and `new` (called after `save_settings`).
+pub fn apply_changes(app: &AppHandle, old: &Settings, new: &Settings) {
+    if old.hotkeys != new.hotkeys {
+        shortcuts::apply(app, new);
+    }
+    if old.general.launch_at_login != new.general.launch_at_login {
+        apply_autostart(app, new.general.launch_at_login);
+    }
+    if old.general.show_tray_icon != new.general.show_tray_icon
+        && let Err(e) = tray::set_visible(app, new.general.show_tray_icon)
+    {
+        tracing::warn!(error = %e, "tray icon could not be changed");
+    }
+    if old.history.enabled != new.history.enabled || old.history.location != new.history.location {
+        // Moving existing history to a new location is plan 1c's settings flow.
+        let state = app.state::<AppState>();
+        let (store, notice) = open_history(&state.paths, new);
+        *lock(&state.history) = store;
+        if let Some(text) = notice {
+            crate::flow::toast(app, text);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

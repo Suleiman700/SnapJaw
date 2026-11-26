@@ -1,0 +1,392 @@
+//! The capture flow: trigger → (delay) → freeze → overlay or direct → compose →
+//! deliver. Runs on worker threads; the overlay talks back through `commands`.
+
+use crate::coords::{self, Units};
+use crate::deliver::{self, Captured};
+use crate::dispatch::{self, Outcome, SaveOutcome};
+use crate::overlay;
+use crate::permissions;
+use crate::registration;
+use crate::session::{self, Composed, OverlayMode, Selection, Session};
+use crate::state::{AppState, Delivered, lock};
+use chrono::{DateTime, Local};
+use snapjaw_core::capture::{ScreenSource, XcapSource, frontmost_app, pickable_windows};
+use snapjaw_core::filename::random_digits;
+use snapjaw_core::hotkeys::HotkeyAction;
+use snapjaw_core::settings::Settings;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_clipboard_manager::ClipboardExt;
+use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_notification::NotificationExt;
+
+/// With freeze off, wait for the hidden overlays to leave the screen before grabbing.
+const FREEZE_OFF_SETTLE: Duration = Duration::from_millis(120);
+/// An overlay that has not drawn its frame by then is treated as failed.
+const OVERLAY_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Debug, thiserror::Error)]
+pub enum FlowError {
+    #[error(transparent)]
+    Core(#[from] snapjaw_core::Error),
+    #[error("window error: {0}")]
+    Tauri(#[from] tauri::Error),
+}
+
+/// Start a capture for `action` (hotkey, tray or CLI). Ignored while another
+/// capture is running.
+pub fn trigger(app: &AppHandle, action: HotkeyAction) {
+    if !registration::implemented(action) {
+        tracing::info!(?action, "action is not available in this build");
+        return;
+    }
+    let state = app.state::<AppState>();
+    if state.busy.swap(true, Ordering::SeqCst) {
+        tracing::info!("capture already in progress; trigger ignored");
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        if let Err(e) = start(&app, action) {
+            fail(&app, &e);
+        }
+    });
+}
+
+fn start(app: &AppHandle, action: HotkeyAction) -> Result<(), FlowError> {
+    let state = app.state::<AppState>();
+    let settings = state.settings();
+    if !permissions::ensure_screen_capture(app) {
+        end(app);
+        return Ok(());
+    }
+    let delay = settings.binding(action).map_or(0, |b| b.delay_secs);
+    if delay > 0 {
+        std::thread::sleep(Duration::from_secs(u64::from(delay)));
+    }
+
+    // Window list once per capture (it is slow), before any overlay is visible.
+    let own = Some(std::process::id());
+    let windows = match XcapSource.list_windows() {
+        Ok(list) => pickable_windows(list, own),
+        Err(e) => {
+            tracing::warn!(error = %e, "window list unavailable");
+            Vec::new()
+        }
+    };
+    let front = frontmost_app(&windows, own).map(str::to_string);
+    let at = Local::now();
+    let started = Instant::now();
+    let frames = XcapSource.grab_all()?;
+    tracing::info!(
+        ms = started.elapsed().as_millis() as u64,
+        monitors = frames.frames.len(),
+        "screens grabbed"
+    );
+    let focus_monitor = session::monitor_under(&frames, cursor_desktop(app));
+
+    let overlay_mode = match action {
+        HotkeyAction::CaptureAllScreens => {
+            return direct(
+                app,
+                &settings,
+                action,
+                &frames,
+                front,
+                Selection::AllScreens,
+                at,
+            );
+        }
+        HotkeyAction::CaptureScreen if !settings.capture.screen_confirm => {
+            let monitor_id = focus_monitor
+                .or_else(|| frames.frames.first().map(|f| f.monitor_id))
+                .ok_or(snapjaw_core::Error::OutsideScreens)?;
+            return direct(
+                app,
+                &settings,
+                action,
+                &frames,
+                front,
+                Selection::Screen { monitor_id },
+                at,
+            );
+        }
+        HotkeyAction::CaptureScreen => OverlayMode::Screen,
+        HotkeyAction::CaptureWindow => OverlayMode::Window,
+        _ => OverlayMode::Region,
+    };
+    let session = Session {
+        id: state.next_session.fetch_add(1, Ordering::SeqCst),
+        action,
+        overlay: overlay_mode,
+        frozen: settings.effective_freeze(action),
+        frames,
+        windows,
+        frontmost_app: front,
+        started_at: at,
+        focus_monitor,
+        shown: false,
+    };
+    show_overlays(app, session)
+}
+
+fn show_overlays(app: &AppHandle, session: Session) -> Result<(), FlowError> {
+    let units = Units::current();
+    let count = session.frames.frames.len();
+    overlay::ensure(app, count)?;
+    for (i, frame) in session.frames.frames.iter().enumerate() {
+        if let Some(window) = app.get_webview_window(&overlay::label(i)) {
+            overlay::place(&window, frame.bounds, units)?;
+        }
+    }
+    let id = session.id;
+    *lock(&app.state::<AppState>().session) = Some(session);
+    for i in 0..count {
+        // Each overlay pulls its `OverlayInit`, draws, then calls `overlay_ready`.
+        app.emit_to(overlay::label(i).as_str(), "overlay:start", ())?;
+    }
+    // Never leave SnapJaw stuck "busy" behind an overlay that failed to load.
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(OVERLAY_TIMEOUT);
+        let stuck = lock(&app.state::<AppState>().session)
+            .as_ref()
+            .is_some_and(|s| s.id == id && !s.shown);
+        if stuck {
+            tracing::warn!("overlay did not open in time; capture cancelled");
+            cancel(&app);
+            toast(&app, "The capture overlay did not open. Please try again.");
+        }
+    });
+    Ok(())
+}
+
+/// Modes that need no overlay (all screens, active screen without confirmation).
+fn direct(
+    app: &AppHandle,
+    settings: &Settings,
+    action: HotkeyAction,
+    frames: &snapjaw_core::frames::FrozenFrames,
+    front: Option<String>,
+    selection: Selection,
+    at: DateTime<Local>,
+) -> Result<(), FlowError> {
+    let composed = session::compose(
+        frames,
+        &[],
+        front.as_deref(),
+        &selection,
+        &settings.capture,
+        settings.output.resolution,
+    );
+    end(app);
+    deliver_capture(app, settings, action, composed?, at)
+}
+
+/// Overlay finished with `selection` for session `session_id`.
+pub fn finish(app: &AppHandle, session_id: u64, selection: Selection) {
+    let state = app.state::<AppState>();
+    let session = {
+        let mut guard = lock(&state.session);
+        match guard.take() {
+            Some(s) if s.id == session_id => s,
+            other => {
+                *guard = other;
+                return;
+            }
+        }
+    };
+    overlay::hide_all(app);
+    let settings = state.settings();
+    let Session {
+        action,
+        frozen,
+        frames,
+        windows,
+        frontmost_app,
+        started_at,
+        ..
+    } = session;
+    let result = (|| {
+        let frames = if frozen {
+            frames
+        } else {
+            std::thread::sleep(FREEZE_OFF_SETTLE);
+            XcapSource.grab_all()?
+        };
+        let composed = session::compose(
+            &frames,
+            &windows,
+            frontmost_app.as_deref(),
+            &selection,
+            &settings.capture,
+            settings.output.resolution,
+        )?;
+        end(app);
+        deliver_capture(app, &settings, action, composed, started_at)
+    })();
+    if let Err(e) = result {
+        fail(app, &e);
+    }
+}
+
+/// Esc in the overlay, or the overlay failed.
+pub fn cancel(app: &AppHandle) {
+    lock(&app.state::<AppState>().session).take();
+    overlay::hide_all(app);
+    end(app);
+}
+
+fn end(app: &AppHandle) {
+    app.state::<AppState>().busy.store(false, Ordering::SeqCst);
+}
+
+fn fail(app: &AppHandle, e: &FlowError) {
+    tracing::warn!(error = %e, "capture failed");
+    lock(&app.state::<AppState>().session).take();
+    overlay::hide_all(app);
+    end(app);
+    toast(app, &format!("Capture failed: {e}"));
+}
+
+fn deliver_capture(
+    app: &AppHandle,
+    settings: &Settings,
+    action: HotkeyAction,
+    composed: Composed,
+    at: DateTime<Local>,
+) -> Result<(), FlowError> {
+    let state = app.state::<AppState>();
+    let route = dispatch::route(
+        settings.effective_after_capture(action),
+        state.handlers.capabilities(),
+    );
+    let steps = dispatch::steps(route, &settings.output, settings.history.enabled);
+    let cap = Captured {
+        image: composed.image,
+        mode: composed.mode,
+        app: composed.app,
+        at,
+    };
+    let n = state.capture_count.fetch_add(1, Ordering::SeqCst) + 1;
+    let stem = deliver::file_stem(
+        &settings.output.filename_pattern,
+        &cap,
+        n,
+        &random_digits(6),
+    );
+    let mut outcome = Outcome::default();
+
+    if steps.copy {
+        let image =
+            tauri::image::Image::new(cap.image.as_raw(), cap.image.width(), cap.image.height());
+        match app.clipboard().write_image(&image) {
+            Ok(()) => outcome.copied = true,
+            Err(e) => {
+                tracing::warn!(error = %e, "clipboard write failed");
+                outcome.copy_failed = true;
+            }
+        }
+    }
+    if steps.save {
+        let folder = settings
+            .output
+            .save_folder
+            .clone()
+            .or_else(|| ask_folder(app));
+        outcome.save = match folder {
+            None => SaveOutcome::NoFolder,
+            Some(dir) => {
+                match deliver::save_file(&dir, &stem, &cap.image, &settings.output.encode_options())
+                {
+                    Ok(_) => SaveOutcome::Saved,
+                    Err(e) => {
+                        tracing::warn!(error = %e, "saving the capture failed");
+                        SaveOutcome::Failed
+                    }
+                }
+            }
+        };
+    }
+    let mut history_id = None;
+    if steps.history {
+        let mut guard = lock(&state.history);
+        let added = guard
+            .as_mut()
+            .map(|store| deliver::add_to_history(store, &cap, &stem, settings.output.png_level));
+        match added {
+            Some(Ok(record)) => history_id = Some(record.id),
+            Some(Err(e)) => {
+                tracing::warn!(error = %e, "history insert failed");
+                outcome.history_failed = true;
+            }
+            None => outcome.history_failed = true,
+        }
+    }
+    tracing::info!(
+        mode = cap.mode.as_str(),
+        width = cap.image.width(),
+        height = cap.image.height(),
+        copied = outcome.copied,
+        save = ?outcome.save,
+        history = history_id.is_some(),
+        "capture delivered"
+    );
+    let problem = outcome.copy_failed
+        || outcome.history_failed
+        || matches!(outcome.save, SaveOutcome::Failed | SaveOutcome::NoFolder);
+    if (steps.toast || problem)
+        && let Some(text) = dispatch::toast_text(&outcome)
+    {
+        toast(app, &text);
+    }
+    if let Some(handler) = state.handlers.get(route) {
+        handler(
+            app,
+            &Delivered {
+                image: cap.image,
+                history_id,
+                file_stem: stem,
+            },
+        );
+    }
+    Ok(())
+}
+
+/// No save folder chosen yet: ask for this capture only (spec §3, owner decision).
+fn ask_folder(app: &AppHandle) -> Option<PathBuf> {
+    app.dialog()
+        .file()
+        .set_title("Choose a folder for this screenshot")
+        .blocking_pick_folder()
+        .and_then(|p| p.into_path().ok())
+}
+
+pub fn toast(app: &AppHandle, text: &str) {
+    if let Err(e) = app
+        .notification()
+        .builder()
+        .title("SnapJaw")
+        .body(text)
+        .show()
+    {
+        tracing::warn!(error = %e, "notification failed");
+    }
+}
+
+fn cursor_desktop(app: &AppHandle) -> Option<(i32, i32)> {
+    let pos = app.cursor_position().ok()?;
+    let primary_scale = app
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .map_or(1.0, |m| m.scale_factor());
+    Some(coords::cursor_to_desktop(
+        pos.x,
+        pos.y,
+        Units::current(),
+        primary_scale,
+    ))
+}
