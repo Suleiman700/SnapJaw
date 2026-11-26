@@ -242,5 +242,9 @@ Approved by the owner on 2026-11-26. Adding anything else requires new approval.
 | UI | `svelte`, `vite`, `typescript`, `@tauri-apps/api`, `vitest` | MIT / Apache-2.0 |
 | Dates | `chrono` (approved 2026-11-26) | MIT/Apache-2.0 |
 | Tests only | `tempfile` (approved 2026-11-26) | MIT/Apache-2.0 |
+| Dialogs | `tauri-plugin-dialog` (approved 2026-11-26) | MIT/Apache-2.0 |
+| Logging | `tracing-subscriber` (approved 2026-11-26) | MIT |
+| Build/UI tooling | `@tauri-apps/cli`, `@sveltejs/vite-plugin-svelte`, JS bindings of approved Tauri plugins (approved 2026-11-26) | MIT/Apache-2.0 |
+| macOS frameworks | `objc2-core-graphics`, `objc2-app-kit`, `objc2-vision` and other `objc2-*` framework crates (approved 2026-11-26) | MIT/Apache-2.0 |
 
 Transitive dependencies of these packages are accepted as part of the approval. Each new package's license and maintenance status are checked when it is added.
