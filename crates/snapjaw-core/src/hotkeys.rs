@@ -235,7 +235,7 @@ fn parse_key(token: &str) -> Option<String> {
             .then(|| c.to_ascii_uppercase().to_string());
     }
     let upper = token.to_ascii_uppercase();
-    if upper.starts_with('F') && upper[1..].chars().all(|c| c.is_ascii_digit()) {
+    if is_function_key(&upper) {
         return Some(upper);
     }
     NAMED_KEYS
@@ -319,7 +319,13 @@ mod tests {
     fn function_keys_may_stand_alone() {
         assert_eq!(Accelerator::parse("f5").unwrap().to_canonical(), "F5");
         assert_eq!(why("F"), "needs a modifier");
-        assert_eq!(why("F25"), "needs a modifier");
+        assert_eq!(why("F25"), "unknown key");
+        assert_eq!(why("Ctrl+F25"), "unknown key");
+        assert_eq!(why("Ctrl+F0"), "unknown key");
+        assert_eq!(
+            Accelerator::parse("Ctrl+F24").unwrap().to_canonical(),
+            "Ctrl+F24"
+        );
     }
 
     #[test]
@@ -374,8 +380,27 @@ mod tests {
         );
         assert!(find_conflicts(&d, Platform::MacOs).is_empty());
         assert!(find_conflicts(&d, Platform::Other).is_empty());
+        let accel = |action| {
+            d.iter()
+                .find(|b| b.action == action)
+                .and_then(|b| b.accelerator.as_deref())
+        };
+        assert_eq!(accel(HotkeyAction::CaptureRegion), Some("Alt+Shift+1"));
+        assert_eq!(accel(HotkeyAction::CaptureWindow), Some("Alt+Shift+2"));
+        assert_eq!(accel(HotkeyAction::CaptureScreen), Some("Alt+Shift+3"));
+        assert_eq!(accel(HotkeyAction::CaptureAllScreens), Some("Alt+Shift+4"));
+        assert_eq!(accel(HotkeyAction::OpenHistory), Some("Alt+Shift+H"));
+        for action in [
+            HotkeyAction::ScrollingCapture,
+            HotkeyAction::Ocr,
+            HotkeyAction::ColorPicker,
+            HotkeyAction::Ruler,
+            HotkeyAction::PinLast,
+            HotkeyAction::OpenLast,
+        ] {
+            assert_eq!(accel(action), None, "{action:?} should be unbound");
+        }
         let region = &d[0];
-        assert_eq!(region.accelerator.as_deref(), Some("Alt+Shift+1"));
         assert_eq!(region.delay_secs, 0);
         for b in &d {
             if let Some(a) = &b.accelerator {
