@@ -4,7 +4,10 @@ use crate::command_list::COMMANDS;
 use std::collections::BTreeSet;
 
 /// Every capability file. Add new windows here.
-const CAPABILITIES: &[(&str, &str)] = &[("overlay", include_str!("../capabilities/overlay.json"))];
+const CAPABILITIES: &[(&str, &str)] = &[
+    ("overlay", include_str!("../capabilities/overlay.json")),
+    ("editor", include_str!("../capabilities/editor.json")),
+];
 
 fn granted_commands(json: &str) -> Vec<String> {
     let value: serde_json::Value = serde_json::from_str(json).expect("capability is JSON");
@@ -31,7 +34,7 @@ fn every_grant_exists_and_every_command_is_granted() {
         }
     }
     // Granted by windows added later in plan 1c (removed from this list as they land).
-    const NOT_YET_GRANTED: &[&str] = &["get_settings", "save_settings", "hotkey_status"];
+    const NOT_YET_GRANTED: &[&str] = &["save_settings", "hotkey_status"];
     for command in COMMANDS {
         if NOT_YET_GRANTED.contains(command) {
             continue;

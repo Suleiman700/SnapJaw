@@ -1,6 +1,6 @@
 //! Global hotkeys: registered from settings; pressing one triggers its capture.
 
-use crate::flow;
+use crate::actions;
 use crate::registration::{self, HotkeyStatus};
 use crate::state::{AppState, lock};
 use snapjaw_core::hotkeys::Platform;
@@ -20,7 +20,7 @@ pub fn plugin() -> TauriPlugin<Wry> {
                 .get(&shortcut.id())
                 .copied();
             if let Some(action) = action {
-                flow::trigger(app, action);
+                actions::run(app, action);
             }
         })
         .build()

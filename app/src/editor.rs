@@ -1,0 +1,442 @@
+//! Editor windows (`editor-<doc id>`, spec §4) and the commands behind their
+//! buttons. Flattening happens in the editor (spec §3); Rust decodes the PNG it
+//! sends and encodes/saves it with the user's output settings off the UI thread.
+
+use crate::clip::png_body;
+use crate::deliver;
+use crate::docs::{Doc, Docs};
+use crate::flow;
+use crate::media::{self, Part};
+use crate::output_files;
+use crate::reveal::{self, Target};
+use crate::state::{AppState, Delivered, lock};
+use crate::windows;
+use crate::work;
+use image::RgbaImage;
+use serde::Serialize;
+use snapjaw_core::history::{HistoryStore, ListFilter};
+use snapjaw_core::output::{EncodeOptions, encode};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+use tauri::ipc::Request;
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent};
+use tauri_plugin_dialog::DialogExt;
+
+pub const LABEL_PREFIX: &str = "editor-";
+/// After a close request the editor has this long to store its changes.
+const CLOSE_GRACE: Duration = Duration::from_secs(3);
+
+pub fn label(doc_id: u64) -> String {
+    format!("{LABEL_PREFIX}{doc_id}")
+}
+
+pub fn doc_id_of(label: &str) -> Option<u64> {
+    label.strip_prefix(LABEL_PREFIX)?.parse().ok()
+}
+
+/// After-capture handler for "Open editor" (registered in `lib.rs`).
+pub fn open_delivered(app: &AppHandle, delivered: &Delivered) {
+    let doc = Doc::new(
+        Arc::new(delivered.image.clone()),
+        delivered.history_id,
+        delivered.file_stem.clone(),
+    );
+    let id = app.state::<Docs>().insert(doc);
+    open_or_report(app, id);
+}
+
+fn open_or_report(app: &AppHandle, id: u64) {
+    if let Err(e) = show(app, id) {
+        tracing::warn!(error = %e, "editor window could not be opened");
+        app.state::<Docs>().remove(id);
+        flow::toast(app, "The editor could not be opened.");
+    }
+}
+
+/// Open history item `history_id` in the editor, or focus the editor showing it.
+pub fn open_history_item(app: &AppHandle, history_id: i64) {
+    if let Some(id) = app.state::<Docs>().find_history(history_id) {
+        open_or_report(app, id);
+        return;
+    }
+    let app = app.clone();
+    // Decoding a large PNG takes a moment; keep it off the caller's thread.
+    std::thread::spawn(move || match load_history_doc(&app, history_id) {
+        Ok(doc) => {
+            let id = app.state::<Docs>().insert(doc);
+            open_or_report(&app, id);
+        }
+        Err(text) => flow::toast(&app, text),
+    });
+}
+
+fn load_history_doc(app: &AppHandle, history_id: i64) -> Result<Doc, &'static str> {
+    let record = {
+        let state = app.state::<AppState>();
+        let guard = lock(&state.history);
+        let store = guard.as_ref().ok_or("History is turned off.")?;
+        store
+            .get(history_id)
+            .ok()
+            .flatten()
+            .ok_or("That capture is no longer in history.")?
+    };
+    let image = image::open(&record.image_path)
+        .map_err(|e| {
+            tracing::warn!(error = %e, "history image could not be read");
+            "That capture could not be opened."
+        })?
+        .to_rgba8();
+    let stem = record
+        .image_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("snapjaw")
+        .to_string();
+    let mut doc = Doc::new(Arc::new(image), Some(record.id), stem);
+    doc.annotations = record.annotations;
+    doc.notes = record.notes;
+    Ok(doc)
+}
+
+/// "Open last capture": the newest history item.
+pub fn open_last(app: &AppHandle) {
+    let newest = {
+        let state = app.state::<AppState>();
+        let guard = lock(&state.history);
+        guard
+            .as_ref()
+            .and_then(|store| {
+                store
+                    .list(&ListFilter {
+                        limit: 1,
+                        ..ListFilter::default()
+                    })
+                    .ok()
+            })
+            .and_then(|records| records.into_iter().next())
+            .map(|record| record.id)
+    };
+    match newest {
+        Some(id) => open_history_item(app, id),
+        None => flow::toast(app, "There is no capture in history yet."),
+    }
+}
+
+/// Show doc `doc_id` in its editor window, creating the window if needed.
+pub fn show(app: &AppHandle, doc_id: u64) -> tauri::Result<()> {
+    let (window, created) = windows::open(app, &label(doc_id), &windows::EDITOR)?;
+    if created {
+        let app = app.clone();
+        let target = window.clone();
+        let closing = AtomicBool::new(false);
+        window.on_window_event(move |event| match event {
+            WindowEvent::CloseRequested { api, .. } => {
+                // First request: the editor stores its changes and calls
+                // `editor_close`. A second request, or silence, closes without them.
+                if closing.swap(true, Ordering::SeqCst) {
+                    return;
+                }
+                api.prevent_close();
+                if target
+                    .emit_to(target.label(), "editor:close-requested", ())
+                    .is_err()
+                {
+                    let _ = target.destroy();
+                    return;
+                }
+                let late = target.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(CLOSE_GRACE);
+                    let _ = late.destroy();
+                });
+            }
+            WindowEvent::Destroyed => {
+                app.state::<Docs>().remove(doc_id);
+            }
+            _ => {}
+        });
+    }
+    Ok(())
+}
+
+fn doc_id(window: &WebviewWindow) -> Result<u64, String> {
+    doc_id_of(window.label()).ok_or_else(|| "Not an editor window.".to_string())
+}
+
+fn gone() -> String {
+    "This capture is no longer open.".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditorInit {
+    pub width: u32,
+    pub height: u32,
+    pub image_url: String,
+    pub history_id: Option<i64>,
+    pub annotations: Option<String>,
+    pub notes: String,
+    pub saved: bool,
+}
+
+#[tauri::command]
+pub fn editor_init(window: WebviewWindow, docs: State<'_, Docs>) -> Option<EditorInit> {
+    let id = doc_id_of(window.label())?;
+    docs.with(id, |d| EditorInit {
+        width: d.image.width(),
+        height: d.image.height(),
+        image_url: media::url(cfg!(windows), &media::doc_path(id, Part::Image)),
+        history_id: d.history_id,
+        annotations: d.annotations.clone(),
+        notes: d.notes.clone(),
+        saved: d.saved_path.is_some(),
+    })
+}
+
+/// Write to the history item, treating "already deleted" as nothing to do.
+fn store_in_history(
+    app: &AppHandle,
+    history_id: Option<i64>,
+    write: impl FnOnce(&HistoryStore, i64) -> snapjaw_core::Result<()>,
+) -> Result<(), String> {
+    let Some(hid) = history_id else {
+        return Ok(());
+    };
+    let state = app.state::<AppState>();
+    let guard = lock(&state.history);
+    let Some(store) = guard.as_ref() else {
+        return Ok(());
+    };
+    match write(store, hid) {
+        Ok(()) | Err(snapjaw_core::Error::NotFound(_)) => Ok(()),
+        Err(e) => {
+            tracing::warn!(error = %e, "editor changes could not be stored in history");
+            Err("Your changes could not be saved to history.".into())
+        }
+    }
+}
+
+#[tauri::command]
+pub fn editor_set_notes(
+    window: WebviewWindow,
+    app: AppHandle,
+    notes: String,
+) -> Result<(), String> {
+    let id = doc_id(&window)?;
+    let history_id = app
+        .state::<Docs>()
+        .with(id, |d| {
+            d.notes.clone_from(&notes);
+            d.history_id
+        })
+        .ok_or_else(gone)?;
+    store_in_history(&app, history_id, |store, hid| store.set_notes(hid, &notes))
+}
+
+/// Store the annotation document and notes (spec §4: closing auto-saves), then
+/// close the window.
+#[tauri::command]
+pub async fn editor_close(
+    window: WebviewWindow,
+    app: AppHandle,
+    annotations: Option<String>,
+    notes: String,
+) -> Result<(), String> {
+    let id = doc_id(&window)?;
+    let history_id = app
+        .state::<Docs>()
+        .with(id, |d| {
+            d.annotations.clone_from(&annotations);
+            d.notes.clone_from(&notes);
+            d.history_id
+        })
+        .flatten();
+    let stored = store_in_history(&app, history_id, |store, hid| {
+        store.set_annotations(hid, annotations.as_deref())?;
+        store.set_notes(hid, &notes)
+    });
+    if let Err(text) = &stored {
+        flow::toast(&app, text);
+    }
+    if history_id.is_some() {
+        let _ = app.emit("history:changed", ());
+    }
+    window.destroy().map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case", tag = "status")]
+pub enum SaveReply {
+    Saved,
+    /// No save folder is set and the folder picker was cancelled.
+    NoFolder,
+    /// Save As dialog cancelled.
+    Cancelled,
+}
+
+#[tauri::command]
+pub async fn editor_save(
+    window: WebviewWindow,
+    app: AppHandle,
+    request: Request<'_>,
+) -> Result<SaveReply, String> {
+    let id = doc_id(&window)?;
+    let png = png_body(&request)?;
+    work::blocking(move || save(&app, id, &png, false)).await
+}
+
+#[tauri::command]
+pub async fn editor_save_as(
+    window: WebviewWindow,
+    app: AppHandle,
+    request: Request<'_>,
+) -> Result<SaveReply, String> {
+    let id = doc_id(&window)?;
+    let png = png_body(&request)?;
+    work::blocking(move || save(&app, id, &png, true)).await
+}
+
+fn save(app: &AppHandle, id: u64, png: &[u8], save_as: bool) -> Result<SaveReply, String> {
+    let settings = app.state::<AppState>().settings();
+    let image = output_files::decode_png(png).map_err(|e| {
+        tracing::warn!(error = %e, "editor image could not be decoded");
+        "The image could not be prepared.".to_string()
+    })?;
+    let docs = app.state::<Docs>();
+    let (stem, previous) = docs
+        .with(id, |d| (d.file_stem.clone(), d.saved_path.clone()))
+        .ok_or_else(gone)?;
+    let base = settings.output.encode_options();
+    let written = if save_as {
+        let mut dialog = app
+            .dialog()
+            .file()
+            .set_title("Save screenshot as")
+            .set_file_name(format!("{stem}.{}", base.format.extension()));
+        for (name, extensions) in output_files::save_filters(base.format) {
+            dialog = dialog.add_filter(name, extensions);
+        }
+        if let Some(dir) = &settings.output.save_folder {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(chosen) = dialog.blocking_save_file().and_then(|p| p.into_path().ok()) else {
+            return Ok(SaveReply::Cancelled);
+        };
+        write_replacing(&chosen, &image, base)
+    } else if let Some(path) = previous {
+        // Saving again replaces the file this editor wrote before.
+        write_replacing(&path, &image, base)
+    } else {
+        let Some(dir) = settings
+            .output
+            .save_folder
+            .clone()
+            .or_else(|| flow::ask_folder(app))
+        else {
+            return Ok(SaveReply::NoFolder);
+        };
+        deliver::save_file(&dir, &stem, &image, &base).map_err(|e| e.to_string())
+    };
+    let path = written.map_err(|e| {
+        tracing::warn!(error = %e, "saving from the editor failed");
+        "Could not save the file.".to_string()
+    })?;
+    docs.with(id, |d| d.saved_path = Some(path));
+    tracing::info!(
+        width = image.width(),
+        height = image.height(),
+        save_as,
+        "editor image saved"
+    );
+    Ok(SaveReply::Saved)
+}
+
+fn write_replacing(path: &Path, image: &RgbaImage, base: EncodeOptions) -> Result<PathBuf, String> {
+    let (path, format) = output_files::format_for_path(path, base.format);
+    let bytes = encode(image, &EncodeOptions { format, ..base }).map_err(|e| e.to_string())?;
+    output_files::replace_file(&path, &bytes).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+/// Show the saved file, else the save folder, else the history file.
+#[tauri::command]
+pub fn editor_reveal(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
+    let id = doc_id(&window)?;
+    let (saved, history_id) = app
+        .state::<Docs>()
+        .with(id, |d| (d.saved_path.clone(), d.history_id))
+        .ok_or_else(gone)?;
+    let save_folder = app.state::<AppState>().settings().output.save_folder;
+    let target = if let Some(path) = saved {
+        Target::Select(path)
+    } else if let Some(dir) = save_folder {
+        Target::Open(dir)
+    } else if let Some(path) = history_id.and_then(|hid| history_image_path(&app, hid)) {
+        Target::Select(path)
+    } else {
+        return Err("Nothing has been saved yet.".into());
+    };
+    reveal::run(&target).map_err(|e| {
+        tracing::warn!(error = %e, "could not open the folder");
+        "Could not open the folder.".to_string()
+    })
+}
+
+fn history_image_path(app: &AppHandle, history_id: i64) -> Option<PathBuf> {
+    let state = app.state::<AppState>();
+    let guard = lock(&state.history);
+    guard
+        .as_ref()?
+        .get(history_id)
+        .ok()
+        .flatten()
+        .map(|r| r.image_path)
+}
+
+/// Delete the capture from history (the UI confirms first) and close the editor.
+#[tauri::command]
+pub async fn editor_delete(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
+    let id = doc_id(&window)?;
+    let history_id = app.state::<Docs>().with(id, |d| d.history_id).flatten();
+    if let Some(hid) = history_id {
+        let state = app.state::<AppState>();
+        let guard = lock(&state.history);
+        if let Some(store) = guard.as_ref() {
+            match store.delete(hid) {
+                Ok(_) | Err(snapjaw_core::Error::NotFound(_)) => {}
+                Err(e) => {
+                    tracing::warn!(error = %e, "deleting a capture failed");
+                    return Err("The capture could not be deleted.".into());
+                }
+            }
+        }
+        drop(guard);
+        let _ = app.emit("history:changed", ());
+    }
+    app.state::<Docs>().remove(id);
+    window.destroy().map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labels_round_trip() {
+        assert_eq!(label(12), "editor-12");
+        assert_eq!(doc_id_of("editor-12"), Some(12));
+        assert_eq!(doc_id_of("editor-x"), None);
+        assert_eq!(doc_id_of("history"), None);
+    }
+
+    #[test]
+    fn save_reply_serializes_for_the_ui() {
+        assert_eq!(
+            serde_json::to_string(&SaveReply::NoFolder).unwrap(),
+            r#"{"status":"no_folder"}"#
+        );
+    }
+}

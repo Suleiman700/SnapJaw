@@ -1,0 +1,21 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "editor",
+  "description": "Editor windows: their own doc's commands, clipboard, OCR (phase 2) and settings for theme.",
+  "windows": ["editor-*"],
+  "permissions": [
+    "core:event:default",
+    "allow-get-settings",
+    "allow-editor-init",
+    "allow-editor-set-notes",
+    "allow-editor-close",
+    "allow-editor-save",
+    "allow-editor-save-as",
+    "allow-editor-reveal",
+    "allow-editor-delete",
+    "allow-copy-png",
+    "allow-copy-text",
+    "allow-ocr-status",
+    "allow-ocr-recognize"
+  ]
+}

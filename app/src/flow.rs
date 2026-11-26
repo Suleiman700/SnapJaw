@@ -38,7 +38,7 @@ pub enum FlowError {
 /// Start a capture for `action` (hotkey, tray or CLI). Ignored while another
 /// capture is running.
 pub fn trigger(app: &AppHandle, action: HotkeyAction) {
-    if !registration::implemented(action) {
+    if !action.is_capture() || !registration::implemented(action) {
         tracing::info!(?action, "action is not available in this build");
         return;
     }
@@ -319,7 +319,10 @@ fn deliver_capture(
             .as_mut()
             .map(|store| deliver::add_to_history(store, &cap, &stem, settings.output.png_level));
         match added {
-            Some(Ok(record)) => history_id = Some(record.id),
+            Some(Ok(record)) => {
+                history_id = Some(record.id);
+                let _ = app.emit("history:changed", ());
+            }
             Some(Err(e)) => {
                 tracing::warn!(error = %e, "history insert failed");
                 outcome.history_failed = true;
@@ -359,7 +362,7 @@ fn deliver_capture(
 
 /// No save folder chosen yet: ask once. The picked folder becomes the save folder
 /// (owner decision 2026-11-26), so later captures save there without asking.
-fn ask_folder(app: &AppHandle) -> Option<PathBuf> {
+pub fn ask_folder(app: &AppHandle) -> Option<PathBuf> {
     app.dialog()
         .file()
         .set_title("Choose where SnapJaw saves screenshots")

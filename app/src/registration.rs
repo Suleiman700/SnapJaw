@@ -5,8 +5,8 @@ use snapjaw_core::hotkeys::{Accelerator, ConflictKind, HotkeyAction, Platform, f
 use snapjaw_core::settings::Settings;
 use std::collections::BTreeMap;
 
-/// Actions this build can run. Plan 1c (history, open last) and phase 2 (OCR, pin,
-/// colour picker, ruler) add theirs here when their windows exist.
+/// Actions this build can run. Phase 2 (OCR, pin, colour picker, ruler) and the
+/// history window (1c-ii) add theirs here.
 pub fn implemented(action: HotkeyAction) -> bool {
     matches!(
         action,
@@ -14,6 +14,7 @@ pub fn implemented(action: HotkeyAction) -> bool {
             | HotkeyAction::CaptureWindow
             | HotkeyAction::CaptureScreen
             | HotkeyAction::CaptureAllScreens
+            | HotkeyAction::OpenLast
     )
 }
 
@@ -123,5 +124,21 @@ mod tests {
         })
         .unwrap();
         assert_eq!(json, r#"{"status":"conflict","with":"capture_region"}"#);
+    }
+
+    #[test]
+    fn open_last_registers_when_bound() {
+        let s = Settings {
+            hotkeys: vec![HotkeyBinding::new(
+                HotkeyAction::OpenLast,
+                Some("Alt+Shift+L"),
+            )],
+            ..Settings::default()
+        };
+        let (reg, _) = plan(&s, Platform::Other);
+        assert_eq!(
+            reg,
+            vec![(HotkeyAction::OpenLast, "Alt+Shift+L".to_string())]
+        );
     }
 }
