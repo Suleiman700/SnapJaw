@@ -79,9 +79,18 @@ pub(crate) fn crop_at(frames: &FrozenFrames, area: Rect, fill: GapFill, scale: f
         let (sy, sh) = span(part.y - frame.bounds.y, part.height, fs);
         let (sx, sy) = (sx.min(iw - 1), sy.min(ih - 1));
         let (sw, sh) = (sw.min(iw - sx), sh.min(ih - sy));
-        let src = imageops::crop_imm(&frame.image, sx, sy, sw, sh).to_image();
         let (dx, dw) = span(part.x - area.x, part.width, scale);
         let (dy, dh) = span(part.y - area.y, part.height, scale);
+        // Same size, or a whole-number upscale (1x monitor in a 2x capture): plain
+        // row copies, no intermediate images.
+        let k = dw / sw;
+        let whole = k >= 1
+            && (dw, dh) == (sw * k, sh * k)
+            && (k == 1 || resize_filter(scale / fs) == FilterType::Nearest);
+        if whole && blit_scaled(&mut out, &frame.image, (sx, sy, sw, sh), (dx, dy), k) {
+            continue;
+        }
+        let src = imageops::crop_imm(&frame.image, sx, sy, sw, sh).to_image();
         let piece = if (sw, sh) == (dw, dh) {
             src
         } else {
@@ -90,6 +99,54 @@ pub(crate) fn crop_at(frames: &FrozenFrames, area: Rect, fill: GapFill, scale: f
         imageops::replace(&mut out, &piece, i64::from(dx), i64::from(dy));
     }
     out
+}
+
+/// Copy the `(x, y, width, height)` rectangle of `src` into `out` at `(dx, dy)`,
+/// each pixel repeated `k` x `k` times (nearest-neighbour upscale by a whole
+/// number; `k = 1` is a plain copy). Writes nothing and returns `false` when the
+/// rectangle does not fit.
+fn blit_scaled(
+    out: &mut RgbaImage,
+    src: &RgbaImage,
+    (sx, sy, sw, sh): (u32, u32, u32, u32),
+    (dx, dy): (u32, u32),
+    k: u32,
+) -> bool {
+    let (ow, oh) = out.dimensions();
+    let fits =
+        |start: u32, len: u32, limit: u32| start.checked_add(len).is_some_and(|e| e <= limit);
+    if k == 0
+        || !fits(sx, sw, src.width())
+        || !fits(sy, sh, src.height())
+        || !fits(dx, sw.saturating_mul(k), ow)
+        || !fits(dy, sh.saturating_mul(k), oh)
+    {
+        return false;
+    }
+    let (k, sw) = (k as usize, sw as usize);
+    let src_stride = src.width() as usize * 4;
+    let out_stride = ow as usize * 4;
+    let src_raw = src.as_raw();
+    let out_raw: &mut [u8] = out;
+    let mut wide = vec![0u8; if k == 1 { 0 } else { sw * k * 4 }];
+    for y in 0..sh as usize {
+        let start = (sy as usize + y) * src_stride + sx as usize * 4;
+        let row = &src_raw[start..start + sw * 4];
+        let line: &[u8] = if k == 1 {
+            row
+        } else {
+            let (dst, _) = wide.as_chunks_mut::<4>();
+            for (px, run) in row.as_chunks::<4>().0.iter().zip(dst.chunks_exact_mut(k)) {
+                run.fill(*px);
+            }
+            &wide
+        };
+        for r in 0..k {
+            let at = (dy as usize + y * k + r) * out_stride + dx as usize * 4;
+            out_raw[at..at + line.len()].copy_from_slice(line);
+        }
+    }
+    true
 }
 
 /// Pixel span `(start, len)` of the desktop span `[offset, offset + len)` at `scale`.
@@ -466,6 +523,33 @@ mod tests {
                 assert_eq!(*out.get_pixel(x, y), want, "pixel ({x}, {y})");
             }
         }
+    }
+
+    /// The row-copy path gives exactly what `imageops` gave before it.
+    #[test]
+    fn blit_matches_imageops_copy_and_nearest_upscale() {
+        let src = RgbaImage::from_fn(37, 23, |x, y| {
+            Rgba([
+                (x * 7) as u8,
+                (y * 11) as u8,
+                (x * y) as u8,
+                200 + (x % 50) as u8,
+            ])
+        });
+        for k in 1..=3u32 {
+            let (sx, sy, sw, sh) = (5, 3, 20, 13);
+            let mut fast = RgbaImage::from_pixel(80, 50, BLUE);
+            assert!(blit_scaled(&mut fast, &src, (sx, sy, sw, sh), (4, 6), k));
+            let mut slow = RgbaImage::from_pixel(80, 50, BLUE);
+            let piece = imageops::crop_imm(&src, sx, sy, sw, sh).to_image();
+            let piece = imageops::resize(&piece, sw * k, sh * k, FilterType::Nearest);
+            imageops::replace(&mut slow, &piece, 4, 6);
+            assert!(fast == slow, "k = {k}");
+        }
+        let mut out = RgbaImage::new(10, 10);
+        assert!(!blit_scaled(&mut out, &src, (0, 0, 6, 6), (0, 0), 2));
+        assert!(!blit_scaled(&mut out, &src, (30, 0, 10, 1), (0, 0), 1));
+        assert!(out.pixels().all(|p| p.0 == [0, 0, 0, 0]), "nothing written");
     }
 
     #[test]

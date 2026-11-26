@@ -4,6 +4,7 @@
 use crate::coords::{self, Units};
 use crate::deliver::{self, Captured};
 use crate::dispatch::{self, Outcome, SaveOutcome};
+use crate::docs::Docs;
 use crate::ocr;
 use crate::overlay;
 use crate::pause_media;
@@ -20,6 +21,7 @@ use snapjaw_core::filename::random_digits;
 use snapjaw_core::hotkeys::HotkeyAction;
 use snapjaw_core::settings::Settings;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
@@ -67,6 +69,7 @@ pub fn trigger(app: &AppHandle, action: HotkeyAction) {
 }
 
 fn start(app: &AppHandle, action: HotkeyAction) -> Result<(), FlowError> {
+    let triggered = Instant::now();
     let state = app.state::<AppState>();
     let settings = state.settings();
     if !permissions::ensure_screen_capture(app) {
@@ -82,9 +85,31 @@ fn start(app: &AppHandle, action: HotkeyAction) -> Result<(), FlowError> {
         std::thread::sleep(Duration::from_secs(u64::from(delay)));
     }
 
-    // Window list once per capture (it is slow), before any overlay is visible.
+    let ready_ms = triggered.elapsed().as_millis() as u64;
+    // Window list once per capture (it is slow), before any overlay is visible; it
+    // runs alongside the pixel grab instead of before it.
     let own = Some(std::process::id());
-    let windows = match XcapSource.list_windows() {
+    let at = Local::now();
+    let started = Instant::now();
+    let (listed, grabbed) = std::thread::scope(|scope| {
+        let list = scope.spawn(|| {
+            let t = Instant::now();
+            let list = XcapSource.list_windows();
+            (list, t.elapsed())
+        });
+        let frames = XcapSource.grab_all();
+        let listed = list.join().unwrap_or_else(|_| {
+            (
+                Err(snapjaw_core::Error::Capture(
+                    "window list thread panicked".into(),
+                )),
+                Duration::ZERO,
+            )
+        });
+        (listed, frames)
+    });
+    let (list, list_time) = listed;
+    let windows = match list {
         Ok(list) => pickable_windows(list, own),
         Err(e) => {
             tracing::warn!(error = %e, "window list unavailable");
@@ -92,12 +117,18 @@ fn start(app: &AppHandle, action: HotkeyAction) -> Result<(), FlowError> {
         }
     };
     let front = frontmost_app(&windows, own).map(str::to_string);
-    let at = Local::now();
-    let started = Instant::now();
-    let frames = XcapSource.grab_all()?;
+    let frames = grabbed?;
+    let pixels: u64 = frames
+        .frames
+        .iter()
+        .map(|f| u64::from(f.image.width()) * u64::from(f.image.height()))
+        .sum();
     tracing::info!(
         ms = started.elapsed().as_millis() as u64,
+        window_list_ms = list_time.as_millis() as u64,
+        before_grab_ms = ready_ms,
         monitors = frames.frames.len(),
+        megapixels = pixels / 1_000_000,
         "screens grabbed"
     );
     let focus_monitor = session::monitor_under(&frames, cursor_desktop(app));
@@ -146,6 +177,7 @@ fn start(app: &AppHandle, action: HotkeyAction) -> Result<(), FlowError> {
         started_at: at,
         focus_monitor,
         shown: false,
+        triggered,
     };
     // Resumed by `end` (spec §2 "Also pause media").
     pause_media::pause(app, &settings);
@@ -153,6 +185,7 @@ fn start(app: &AppHandle, action: HotkeyAction) -> Result<(), FlowError> {
 }
 
 fn show_overlays(app: &AppHandle, session: Session) -> Result<(), FlowError> {
+    let t = Instant::now();
     let units = Units::current();
     let count = session.frames.frames.len();
     overlay::ensure(app, count)?;
@@ -161,6 +194,11 @@ fn show_overlays(app: &AppHandle, session: Session) -> Result<(), FlowError> {
             overlay::place(&window, frame.bounds, units)?;
         }
     }
+    tracing::info!(
+        ms = t.elapsed().as_millis() as u64,
+        since_trigger_ms = session.triggered.elapsed().as_millis() as u64,
+        "overlays placed"
+    );
     let id = session.id;
     *lock(&app.state::<AppState>().session) = Some(session);
     for i in 0..count {
@@ -233,8 +271,13 @@ pub fn finish(app: &AppHandle, session_id: u64, selection: Selection) {
         windows,
         frontmost_app,
         started_at,
+        triggered,
         ..
     } = session;
+    tracing::info!(
+        since_trigger_ms = triggered.elapsed().as_millis() as u64,
+        "selection made"
+    );
     if action == HotkeyAction::ScrollingCapture {
         // Scrolling capture grabs the live area itself, many times.
         let monitors: Vec<_> = frames.frames.iter().map(|f| f.bounds).collect();
@@ -267,6 +310,7 @@ pub fn finish(app: &AppHandle, session_id: u64, selection: Selection) {
             ocr::copy_text_of(app, &area.image);
             return Ok(());
         }
+        let t = Instant::now();
         let composed = session::compose(
             &frames,
             &windows,
@@ -275,8 +319,22 @@ pub fn finish(app: &AppHandle, session_id: u64, selection: Selection) {
             &settings.capture,
             settings.output.resolution,
         )?;
+        tracing::info!(
+            ms = t.elapsed().as_millis() as u64,
+            width = composed.image.width(),
+            height = composed.image.height(),
+            "selection composed"
+        );
+        drop(frames);
         end(app);
-        deliver_capture(app, &settings, action, composed, started_at)
+        let t = Instant::now();
+        let delivered = deliver_capture(app, &settings, action, composed, started_at);
+        tracing::info!(
+            ms = t.elapsed().as_millis() as u64,
+            since_trigger_ms = triggered.elapsed().as_millis() as u64,
+            "delivery finished"
+        );
+        delivered
     })();
     if let Err(e) = result {
         fail(app, &e);
@@ -338,9 +396,10 @@ pub(crate) fn deliver_capture(
         state.handlers.capabilities(),
     );
     let steps = dispatch::steps(route, &settings.output, settings.history.enabled);
+    let handler = state.handlers.get(route);
     let source = composed.source;
     let cap = Captured {
-        image: composed.image,
+        image: Arc::new(composed.image),
         mode: composed.mode,
         app: composed.app,
         at,
@@ -355,6 +414,7 @@ pub(crate) fn deliver_capture(
     let mut outcome = Outcome::default();
 
     if steps.copy {
+        let t = Instant::now();
         let image =
             tauri::image::Image::new(cap.image.as_raw(), cap.image.width(), cap.image.height());
         match app.clipboard().write_image(&image) {
@@ -364,6 +424,7 @@ pub(crate) fn deliver_capture(
                 outcome.copy_failed = true;
             }
         }
+        tracing::info!(ms = t.elapsed().as_millis() as u64, "clipboard written");
     }
     if steps.save {
         let folder = settings.output.save_folder.clone().or_else(|| {
@@ -376,8 +437,14 @@ pub(crate) fn deliver_capture(
         outcome.save = match folder {
             None => SaveOutcome::NoFolder,
             Some(dir) => {
-                match deliver::save_file(&dir, &stem, &cap.image, &settings.output.encode_options())
-                {
+                let t = Instant::now();
+                let saved =
+                    deliver::save_file(&dir, &stem, &cap.image, &settings.output.encode_options());
+                tracing::info!(
+                    ms = t.elapsed().as_millis() as u64,
+                    "file encoded and written"
+                );
+                match saved {
                     Ok(_) => SaveOutcome::Saved,
                     Err(e) => {
                         tracing::warn!(error = %e, "saving the capture failed");
@@ -387,22 +454,43 @@ pub(crate) fn deliver_capture(
             }
         };
     }
+    // A window route opens its window first and writes history afterwards: the
+    // PNG encode (100s of ms for a full screen) then overlaps the window loading.
+    // The doc's history commands wait for the entry (`Docs::history_id`).
+    let deferred = steps.history && handler.is_some();
     let mut history_id = None;
-    if steps.history {
-        let mut guard = lock(&state.history);
-        let added = guard
-            .as_mut()
-            .map(|store| deliver::add_to_history(store, &cap, &stem, settings.output.png_level));
-        match added {
-            Some(Ok(record)) => {
-                history_id = Some(record.id);
-                let _ = app.emit("history:changed", ());
-            }
-            Some(Err(e)) => {
-                tracing::warn!(error = %e, "history insert failed");
-                outcome.history_failed = true;
-            }
-            None => outcome.history_failed = true,
+    if steps.history && !deferred {
+        history_id = write_history(app, &cap, &stem, settings, &mut outcome);
+    }
+    let mut doc_id = None;
+    if let Some(handler) = handler {
+        let t = Instant::now();
+        doc_id = handler(
+            app,
+            &Delivered {
+                image: Arc::clone(&cap.image),
+                history_id,
+                history_pending: deferred,
+                file_stem: stem.clone(),
+                source,
+            },
+        );
+        tracing::info!(
+            ms = t.elapsed().as_millis() as u64,
+            route = ?route,
+            "after-capture window opened"
+        );
+    }
+    if deferred {
+        history_id = write_history(app, &cap, &stem, settings, &mut outcome);
+        if let Some(id) = doc_id
+            && app.state::<Docs>().settle_history(id, history_id)
+        {
+            let _ = app.emit_to(
+                crate::editor::label(id).as_str(),
+                "editor:history",
+                history_id,
+            );
         }
     }
     tracing::info!(
@@ -422,18 +510,44 @@ pub(crate) fn deliver_capture(
     {
         toast(app, &text);
     }
-    if let Some(handler) = state.handlers.get(route) {
-        handler(
-            app,
-            &Delivered {
-                image: cap.image,
-                history_id,
-                file_stem: stem,
-                source,
-            },
-        );
-    }
     Ok(())
+}
+
+/// Encode and insert the history entry; `None` (and `history_failed`) on failure.
+fn write_history(
+    app: &AppHandle,
+    cap: &Captured,
+    stem: &str,
+    settings: &Settings,
+    outcome: &mut Outcome,
+) -> Option<i64> {
+    let t = Instant::now();
+    let state = app.state::<AppState>();
+    let mut guard = lock(&state.history);
+    let added = guard
+        .as_mut()
+        .map(|store| deliver::add_to_history(store, cap, stem, settings.output.png_level));
+    drop(guard);
+    tracing::info!(
+        ms = t.elapsed().as_millis() as u64,
+        png_level = settings.output.png_level,
+        "history entry encoded and written"
+    );
+    match added {
+        Some(Ok(record)) => {
+            let _ = app.emit("history:changed", ());
+            Some(record.id)
+        }
+        Some(Err(e)) => {
+            tracing::warn!(error = %e, "history insert failed");
+            outcome.history_failed = true;
+            None
+        }
+        None => {
+            outcome.history_failed = true;
+            None
+        }
+    }
 }
 
 /// No save folder chosen yet: ask once. The picked folder becomes the save folder

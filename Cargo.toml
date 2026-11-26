@@ -7,3 +7,14 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.90"
 license = "MIT"
+
+# Debug builds (and the debug app bundle) run dependencies optimised: unoptimised
+# `xcap`, `image` and `png` make every capture, compose and encode 10-50x slower
+# (see crates/snapjaw-core/examples/hotpath_bench.rs). Workspace crates keep the
+# normal debug settings; only the first debug build takes longer.
+[profile.dev.package."*"]
+opt-level = 3
+# The core's pixel loops (and the `image` generics they instantiate) are compiled
+# in the core crate, so it is optimised too.
+[profile.dev.package.snapjaw-core]
+opt-level = 3

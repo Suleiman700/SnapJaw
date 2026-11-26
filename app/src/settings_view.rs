@@ -88,7 +88,7 @@ pub fn hotkey_issues(bindings: &[HotkeyBinding], platform: Platform) -> Vec<Hotk
 /// What `pattern` produces for a sample capture (live preview in Output).
 pub fn sample_file_name(pattern: &str, format: ImageFormat, at: DateTime<Local>) -> String {
     let sample = Captured {
-        image: RgbaImage::new(1, 1),
+        image: std::sync::Arc::new(RgbaImage::new(1, 1)),
         mode: CaptureMode::Region,
         app: Some("Google Chrome".into()),
         at,

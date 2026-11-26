@@ -37,9 +37,15 @@ pub fn overlay_ready(
         };
         session.shown = true;
         let index = overlay::index_of(window.label());
-        let monitor = index
-            .and_then(|i| session.frames.frames.get(i))
-            .map(|f| f.monitor_id);
+        let frame = index.and_then(|i| session.frames.frames.get(i));
+        let monitor = frame.map(|f| f.monitor_id);
+        tracing::info!(
+            overlay = index,
+            since_trigger_ms = session.triggered.elapsed().as_millis() as u64,
+            width = frame.map(|f| f.image.width()),
+            height = frame.map(|f| f.image.height()),
+            "overlay drawn, showing"
+        );
         monitor.is_some() && monitor == session.focus_monitor
     };
     window.show().map_err(|e| e.to_string())?;

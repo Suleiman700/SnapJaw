@@ -41,12 +41,13 @@ pub fn corner(
 }
 
 /// After-capture handler for "Copy + thumbnail preview" (registered in `lib.rs`).
-pub fn show_delivered(app: &AppHandle, delivered: &Delivered) {
-    let doc = Doc::new(
-        Arc::new(delivered.image.clone()),
+pub fn show_delivered(app: &AppHandle, delivered: &Delivered) -> Option<u64> {
+    let mut doc = Doc::new(
+        Arc::clone(&delivered.image),
         delivered.history_id,
         delivered.file_stem.clone(),
     );
+    doc.history_pending = delivered.history_pending;
     let id = app.state::<Docs>().insert(doc);
     let previous = lock(&app.state::<Preview>().0).replace(id);
     if let Some(old) = previous {
@@ -55,7 +56,9 @@ pub fn show_delivered(app: &AppHandle, delivered: &Delivered) {
     if let Err(e) = show(app) {
         tracing::warn!(error = %e, "preview window could not be shown");
         dismiss(app);
+        return None;
     }
+    Some(id)
 }
 
 /// Forget a doc the preview no longer shows, unless an editor opened it.

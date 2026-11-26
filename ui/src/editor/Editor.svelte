@@ -44,6 +44,8 @@
   const density = window.devicePixelRatio || 1;
 
   let init = $state<api.EditorInit | null>(null);
+  // `editor:history` can arrive while the image is still loading.
+  let lateHistory: number | null | undefined = undefined;
   let failed = $state(false);
   let hist = $state.raw<History<Doc>>(start(emptyDoc(1, 1)));
   let tool = $state<Tool>('arrow');
@@ -492,7 +494,7 @@
       hist = start(parseDoc(i.annotations, i.width, i.height));
       if (i.saved) savedDoc = hist.present;
       notes = i.notes;
-      init = i;
+      init = lateHistory === undefined ? i : { ...i, historyId: lateHistory };
       ocr = await api.ocrStatus().catch(() => ({ available: false, message: null }));
     } catch {
       failed = true;
@@ -502,11 +504,16 @@
   onMount(() => {
     void load();
     const unlisten = api.onCloseRequested(() => void requestClose());
+    const unlistenHistory = api.onHistory((historyId) => {
+      lateHistory = historyId;
+      if (init) init = { ...init, historyId };
+    });
     const wheel = (e: WheelEvent) => onWheel(e);
     const target = canvas;
     target?.addEventListener('wheel', wheel, { passive: false });
     return () => {
       void unlisten.then((f) => f());
+      void unlistenHistory.then((f) => f());
       target?.removeEventListener('wheel', wheel);
     };
   });

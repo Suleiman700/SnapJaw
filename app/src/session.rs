@@ -48,6 +48,8 @@ pub struct Session {
     pub focus_monitor: Option<u32>,
     /// Set when the first overlay reports it has drawn its frame.
     pub shown: bool,
+    /// When the hotkey (or tray/CLI) fired, for latency logs.
+    pub triggered: std::time::Instant,
 }
 
 /// The user's choice, in desktop units.
@@ -394,6 +396,7 @@ mod tests {
             started_at: Local::now(),
             focus_monitor: Some(1),
             shown: false,
+            triggered: std::time::Instant::now(),
         }
     }
 

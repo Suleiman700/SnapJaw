@@ -23,15 +23,27 @@ pub fn handle(
 fn response(app: &AppHandle, path: &str) -> Response<Vec<u8>> {
     let body = match media::parse(path) {
         Some(MediaPath::Frame { session, monitor }) => {
-            frame_rgba(app, session, monitor).map(|b| (b, RAW))
+            let body = frame_rgba(app, session, monitor);
+            tracing::info!(
+                bytes = body.as_ref().map_or(0, Vec::len),
+                "frozen frame sent to its overlay"
+            );
+            body.map(|b| (b, RAW))
         }
         Some(MediaPath::Doc {
             id,
             part: Part::Image,
-        }) => app
-            .state::<Docs>()
-            .image(id)
-            .map(|img| (img.as_raw().clone(), RAW)),
+        }) => {
+            let docs = app.state::<Docs>();
+            let since = docs.with(id, |d| d.created.elapsed().as_millis() as u64);
+            let body = docs.image(id).map(|img| (img.as_raw().clone(), RAW));
+            tracing::info!(
+                ms_since_capture_delivered = since,
+                bytes = body.as_ref().map_or(0, |b| b.0.len()),
+                "capture image sent to its window"
+            );
+            body
+        }
         Some(MediaPath::Doc {
             id,
             part: Part::Thumb,

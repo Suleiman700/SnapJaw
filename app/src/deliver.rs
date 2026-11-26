@@ -9,12 +9,13 @@ use snapjaw_core::history::{CaptureRecord, HistoryStore, NewCapture};
 use snapjaw_core::mode::CaptureMode;
 use snapjaw_core::output::{EncodeOptions, ImageFormat, encode, thumbnail, write_new_file};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Longest side of history thumbnails, in pixels.
 pub const THUMB_SIDE: u32 = 320;
 
 pub struct Captured {
-    pub image: RgbaImage,
+    pub image: Arc<RgbaImage>,
     pub mode: CaptureMode,
     /// Raw app name for `{app}` and the history entry.
     pub app: Option<String>,
@@ -81,7 +82,7 @@ mod tests {
 
     fn captured() -> Captured {
         Captured {
-            image: RgbaImage::from_pixel(640, 320, Rgba([10, 20, 30, 255])),
+            image: Arc::new(RgbaImage::from_pixel(640, 320, Rgba([10, 20, 30, 255]))),
             mode: CaptureMode::Region,
             app: Some("Google Chrome".into()),
             at: Local.with_ymd_and_hms(2026, 11, 26, 14, 30, 5).unwrap(),

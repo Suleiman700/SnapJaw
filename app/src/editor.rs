@@ -4,7 +4,7 @@
 
 use crate::clip::{self, png_body};
 use crate::deliver;
-use crate::docs::{Doc, Docs};
+use crate::docs::{Doc, Docs, HISTORY_WAIT};
 use crate::flow;
 use crate::media::{self, Part};
 use crate::output_files;
@@ -38,21 +38,33 @@ pub fn doc_id_of(label: &str) -> Option<u64> {
 }
 
 /// After-capture handler for "Open editor" (registered in `lib.rs`).
-pub fn open_delivered(app: &AppHandle, delivered: &Delivered) {
-    let doc = Doc::new(
-        Arc::new(delivered.image.clone()),
+pub fn open_delivered(app: &AppHandle, delivered: &Delivered) -> Option<u64> {
+    let mut doc = Doc::new(
+        Arc::clone(&delivered.image),
         delivered.history_id,
         delivered.file_stem.clone(),
     );
+    doc.history_pending = delivered.history_pending;
     let id = app.state::<Docs>().insert(doc);
-    open_or_report(app, id);
+    open_or_report(app, id).then_some(id)
 }
 
-fn open_or_report(app: &AppHandle, id: u64) {
-    if let Err(e) = show(app, id) {
-        tracing::warn!(error = %e, "editor window could not be opened");
-        app.state::<Docs>().remove(id);
-        flow::toast(app, "The editor could not be opened.");
+fn open_or_report(app: &AppHandle, id: u64) -> bool {
+    let started = std::time::Instant::now();
+    match show(app, id) {
+        Ok(()) => {
+            tracing::info!(
+                ms = started.elapsed().as_millis() as u64,
+                "editor window opened"
+            );
+            true
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "editor window could not be opened");
+            app.state::<Docs>().remove(id);
+            flow::toast(app, "The editor could not be opened.");
+            false
+        }
     }
 }
 
@@ -186,14 +198,20 @@ pub struct EditorInit {
 #[tauri::command]
 pub fn editor_init(window: WebviewWindow, docs: State<'_, Docs>) -> Option<EditorInit> {
     let id = doc_id_of(window.label())?;
-    docs.with(id, |d| EditorInit {
-        width: d.image.width(),
-        height: d.image.height(),
-        image_url: media::url(cfg!(windows), &media::doc_path(id, Part::Image)),
-        history_id: d.history_id,
-        annotations: d.annotations.clone(),
-        notes: d.notes.clone(),
-        saved: d.saved_path.is_some(),
+    docs.with(id, |d| {
+        tracing::info!(
+            ms_since_capture_delivered = d.created.elapsed().as_millis() as u64,
+            "editor page asked for its capture"
+        );
+        EditorInit {
+            width: d.image.width(),
+            height: d.image.height(),
+            image_url: media::url(cfg!(windows), &media::doc_path(id, Part::Image)),
+            history_id: d.history_id,
+            annotations: d.annotations.clone(),
+            notes: d.notes.clone(),
+            saved: d.saved_path.is_some(),
+        }
     })
 }
 
@@ -227,12 +245,9 @@ pub fn editor_set_notes(
     notes: String,
 ) -> Result<(), String> {
     let id = doc_id(&window)?;
-    let history_id = app
-        .state::<Docs>()
-        .with(id, |d| {
-            d.notes.clone_from(&notes);
-            d.history_id
-        })
+    let docs = app.state::<Docs>();
+    let history_id = docs.history_id(id, HISTORY_WAIT).ok_or_else(gone)?;
+    docs.with(id, |d| d.notes.clone_from(&notes))
         .ok_or_else(gone)?;
     store_in_history(&app, history_id, |store, hid| store.set_notes(hid, &notes))
 }
@@ -247,14 +262,12 @@ pub async fn editor_close(
     notes: String,
 ) -> Result<(), String> {
     let id = doc_id(&window)?;
-    let history_id = app
-        .state::<Docs>()
-        .with(id, |d| {
-            d.annotations.clone_from(&annotations);
-            d.notes.clone_from(&notes);
-            d.history_id
-        })
-        .flatten();
+    let docs = app.state::<Docs>();
+    let history_id = docs.history_id(id, HISTORY_WAIT).flatten();
+    docs.with(id, |d| {
+        d.annotations.clone_from(&annotations);
+        d.notes.clone_from(&notes);
+    });
     let stored = store_in_history(&app, history_id, |store, hid| {
         store.set_annotations(hid, annotations.as_deref())?;
         store.set_notes(hid, &notes)
@@ -441,10 +454,9 @@ fn write_replacing(path: &Path, image: &RgbaImage, base: EncodeOptions) -> Resul
 #[tauri::command]
 pub fn editor_reveal(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
     let id = doc_id(&window)?;
-    let (saved, history_id) = app
-        .state::<Docs>()
-        .with(id, |d| (d.saved_path.clone(), d.history_id))
-        .ok_or_else(gone)?;
+    let docs = app.state::<Docs>();
+    let history_id = docs.history_id(id, HISTORY_WAIT).ok_or_else(gone)?;
+    let saved = docs.with(id, |d| d.saved_path.clone()).ok_or_else(gone)?;
     let save_folder = app.state::<AppState>().settings().output.save_folder;
     let target = if let Some(path) = saved {
         Target::Select(path)
@@ -476,7 +488,8 @@ fn history_image_path(app: &AppHandle, history_id: i64) -> Option<PathBuf> {
 #[tauri::command]
 pub async fn editor_delete(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
     let id = doc_id(&window)?;
-    let history_id = app.state::<Docs>().with(id, |d| d.history_id).flatten();
+    // Waits for an entry still being written, so a fresh capture is really deleted.
+    let history_id = app.state::<Docs>().history_id(id, HISTORY_WAIT).flatten();
     if let Some(hid) = history_id {
         let state = app.state::<AppState>();
         let guard = lock(&state.history);

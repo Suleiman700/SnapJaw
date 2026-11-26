@@ -46,3 +46,8 @@ This builds a debug `SnapJaw.app`, signs it and opens it. Create a self-signed
 Assistant → Create a Certificate, type Code Signing) so Screen Recording permission
 survives rebuilds. Without it the build is signed ad-hoc and macOS asks again after
 every rebuild.
+
+    scripts/dev-bundle.sh --release --open
+
+builds and opens an optimised release `SnapJaw.app` instead (same signing), which
+is what to use when judging capture speed.

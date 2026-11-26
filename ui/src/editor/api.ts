@@ -41,6 +41,11 @@ export const copyText = (text: string) => invoke<void>('copy_text', { text });
 export const keep = (png: Uint8Array, save: boolean) => invoke<void>('editor_keep', png, { headers: { 'x-snapjaw-save': save ? '1' : '0' } });
 export const pin = (png: Uint8Array) => invoke<void>('editor_pin', png);
 
+/** A fresh capture's history entry was written after the editor opened. */
+export function onHistory(handler: (historyId: number | null) => void): Promise<UnlistenFn> {
+  return getCurrentWebviewWindow().listen<number | null>('editor:history', (e) => handler(e.payload));
+}
+
 export function onCloseRequested(handler: () => void): Promise<UnlistenFn> {
   return getCurrentWebviewWindow().listen('editor:close-requested', () => handler());
 }

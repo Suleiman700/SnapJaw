@@ -5,7 +5,7 @@
 
 use crate::clip::png_body;
 use crate::coords::Units;
-use crate::docs::{Doc, Docs};
+use crate::docs::{Doc, Docs, HISTORY_WAIT};
 use crate::editor;
 use crate::flow;
 use crate::media::{self, Part};
@@ -71,16 +71,17 @@ pub fn keep_centre(pos: (f64, f64), size: (f64, f64), new_size: (f64, f64)) -> (
 pub struct Pins(Mutex<HashMap<u64, (f64, f64)>>);
 
 /// After-capture handler for "Pin" (registered in `lib.rs`).
-pub fn open_delivered(app: &AppHandle, delivered: &Delivered) {
-    let doc = Doc::new(
-        Arc::new(delivered.image.clone()),
+pub fn open_delivered(app: &AppHandle, delivered: &Delivered) -> Option<u64> {
+    let mut doc = Doc::new(
+        Arc::clone(&delivered.image),
         delivered.history_id,
         delivered.file_stem.clone(),
     );
-    open_or_report(app, doc, delivered.source);
+    doc.history_pending = delivered.history_pending;
+    open_or_report(app, doc, delivered.source)
 }
 
-fn open_or_report(app: &AppHandle, doc: Doc, source: Option<Rect>) {
+fn open_or_report(app: &AppHandle, doc: Doc, source: Option<Rect>) -> Option<u64> {
     let id = app.state::<Docs>().insert(doc);
     if let Err(e) = open(app, id, source) {
         tracing::warn!(error = %e, "pin window could not be opened");
@@ -89,7 +90,9 @@ fn open_or_report(app: &AppHandle, doc: Doc, source: Option<Rect>) {
         }
         app.state::<Docs>().remove(id);
         flow::toast(app, "The pin could not be opened.");
+        return None;
     }
+    Some(id)
 }
 
 /// Pin `image` (from the editor or history) centred on the monitor under the cursor.
@@ -280,11 +283,12 @@ pub fn pin_zoom(window: WebviewWindow, app: AppHandle, zoom: f64) -> Result<f64,
 #[tauri::command]
 pub async fn pin_edit(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
     let id = pin_id(&window)?;
-    let (image, history_id, stem) = app
-        .state::<Docs>()
-        .with(id, |d| {
-            (Arc::clone(&d.image), d.history_id, d.file_stem.clone())
-        })
+    let docs = app.state::<Docs>();
+    let history_id = docs
+        .history_id(id, HISTORY_WAIT)
+        .ok_or("This pin is closed.")?;
+    let (image, stem) = docs
+        .with(id, |d| (Arc::clone(&d.image), d.file_stem.clone()))
         .ok_or("This pin is closed.")?;
     match history_id {
         Some(hid) => editor::open_history_item(&app, hid),
@@ -315,9 +319,12 @@ pub async fn editor_pin(
 ) -> Result<(), String> {
     let id = editor::doc_id_of(window.label()).ok_or("Not an editor window.")?;
     let png = png_body(&request)?;
-    let (history_id, stem) = app
-        .state::<Docs>()
-        .with(id, |d| (d.history_id, d.file_stem.clone()))
+    let docs = app.state::<Docs>();
+    let history_id = docs
+        .history_id(id, HISTORY_WAIT)
+        .ok_or("This capture is no longer open.")?;
+    let stem = docs
+        .with(id, |d| d.file_stem.clone())
         .ok_or("This capture is no longer open.")?;
     let image = work::blocking(move || {
         output_files::decode_png(&png).map_err(|e| {

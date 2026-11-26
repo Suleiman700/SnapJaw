@@ -221,11 +221,19 @@ impl ScreenSource for XcapSource {
         grab_parallel(&metas, |meta| {
             // `xcap::Monitor` is not `Send` on every OS, so each thread looks its
             // monitor up again by its centre point (same units as the bounds).
+            let t = std::time::Instant::now();
             let b = meta.bounds;
             let monitor =
                 xcap::Monitor::from_point(b.x + (b.width / 2) as i32, b.y + (b.height / 2) as i32)
                     .map_err(cap_err)?;
-            monitor.capture_image().map_err(cap_err)
+            let image = monitor.capture_image().map_err(cap_err)?;
+            tracing::info!(
+                ms = t.elapsed().as_millis() as u64,
+                width = image.width(),
+                height = image.height(),
+                "monitor grabbed"
+            );
+            Ok(image)
         })
     }
 

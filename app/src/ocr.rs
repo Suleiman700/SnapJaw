@@ -2,7 +2,7 @@
 //! engine from `snapjaw_core::ocr`. Engines run on worker threads. Recognised text
 //! is never logged and never shown in toasts (only its length).
 
-use crate::docs::Docs;
+use crate::docs::{Docs, HISTORY_WAIT};
 use crate::editor;
 use crate::flow;
 use crate::work;
@@ -128,10 +128,8 @@ pub async fn ocr_recognize(
     area: Option<Area>,
 ) -> Result<String, String> {
     let id = editor::doc_id_of(window.label()).ok_or("Not an editor window.")?;
-    let (image, history_id) = app
-        .state::<Docs>()
-        .with(id, |d| (Arc::clone(&d.image), d.history_id))
-        .ok_or("This capture is no longer open.")?;
+    let docs = app.state::<Docs>();
+    let image = docs.image(id).ok_or("This capture is no longer open.")?;
     let engine = Arc::clone(&app.state::<Ocr>().0);
     let text = work::blocking(move || {
         let rect = match area {
@@ -145,6 +143,10 @@ pub async fn ocr_recognize(
         recognize(engine.as_ref(), &part)
     })
     .await?;
+    // After recognising, so an entry still being written has had time to settle.
+    let history_id = docs
+        .history_id(id, HISTORY_WAIT)
+        .ok_or("This capture is no longer open.")?;
     if editor::store_in_history(&app, history_id, |store, hid| {
         store.set_ocr_text(hid, &text)
     })

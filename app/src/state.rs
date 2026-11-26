@@ -11,19 +11,23 @@ use snapjaw_core::hotkeys::{AfterCapture, HotkeyAction};
 use snapjaw_core::settings::{Settings, SettingsStore};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use tauri::AppHandle;
 
 /// What an after-capture window receives (plan 1c: editor, preview; phase 2: pin).
 pub struct Delivered {
-    pub image: RgbaImage,
+    pub image: Arc<RgbaImage>,
     pub history_id: Option<i64>,
+    /// The history entry is written after the handler returns; the handler's doc
+    /// starts with `history_pending` and `flow` settles it (`Docs::settle_history`).
+    pub history_pending: bool,
     pub file_stem: String,
     /// Desktop rectangle of a single area or window (pins open there).
     pub source: Option<Rect>,
 }
 
-pub type CaptureHandler = Box<dyn Fn(&AppHandle, &Delivered) + Send + Sync>;
+/// Opens the window for a capture; returns the id of the doc it created.
+pub type CaptureHandler = Box<dyn Fn(&AppHandle, &Delivered) -> Option<u64> + Send + Sync>;
 
 /// Windows that take over after a capture. Each one left `None` falls back to the
 /// Instant route (`dispatch::route`). Plan 1c sets `editor` and `preview`.
