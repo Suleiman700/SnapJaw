@@ -93,8 +93,15 @@ snapjaw/
 ### Data model
 
 - **Capture:** `id`, `created_at`, `mode`, `source_rects[]`, `image_path`, `thumb_path`, `annotations` (vector JSON document, re-editable), `notes`, `ocr_text`, `starred`, `size_bytes`.
+- **Save folder (owner decision 2026-11-26):**
+  - First-run setup asks which folder saved screenshots go to. The user may skip it.
+  - While no folder is chosen (`save_folder = None`), every capture that saves to a file shows a folder picker. Cancelling the picker skips the file save, but the clipboard copy and history entry still happen.
+  - The folder can be changed any time in Settings → Output. Save As always asks.
 - **History storage:**
-  - Images: the OS app-data directory, `history/<yyyy>/<mm>/<id>.png`.
+  - Location is separately choosable in Settings → History (owner decision 2026-11-26). Default (`location = None`) is the OS app-data directory.
+  - When the location changes, SnapJaw asks "Move existing history" or "Start fresh here". A move copies everything first and removes the old copy only after the copy is verified.
+  - For a user-chosen location, SnapJaw creates and uses a `SnapJaw History` subfolder inside it and restricts only that subfolder. It never changes permissions on the folder the user picked.
+  - Images: `<history root>/<yyyy>/<mm>/<id>.png`.
   - Index: `history.db` (SQLite with FTS5 over `ocr_text` and `notes`).
   - The directory is created with user-only permissions (0700 on Unix; on Windows it inherits the per-user AppData ACL).
 - **Settings:** `settings.json` with a `version` field and forward migrations.
@@ -150,9 +157,9 @@ snapjaw/
    - Conflict and "in use by another app" flags, plus reset to defaults.
 4. **Output:**
    - Default after-capture action, copy to clipboard toggle.
-   - Save folder, filename pattern (tokens `{date}`, `{time}`, `{mode}`, `{n}`; default `SnapJaw {date} {time}`).
+   - Save folder (folder picker; empty = ask on every save), filename pattern (tokens `{date}`, `{time}`, `{mode}`, `{n}`; default `SnapJaw {date} {time}`).
    - Format PNG or JPG plus quality.
-5. **History:** enable/disable, auto-delete after N days (default 30), max size in MB (default 2048). Starred items are never auto-deleted. "Clear all" requires confirmation; the confirm dialog has an "also delete starred" checkbox (off by default).
+5. **History:** enable/disable, location (folder picker; default = private app-data folder), auto-delete after N days (default 30), max size in MB (default 2048). Starred items are never auto-deleted. "Clear all" requires confirmation; the confirm dialog has an "also delete starred" checkbox (off by default).
 6. **Permissions (macOS):** Screen Recording and Accessibility status, with buttons that open System Settings.
 
 ## 5. Error handling
