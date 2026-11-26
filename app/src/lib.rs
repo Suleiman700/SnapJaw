@@ -25,6 +25,7 @@ pub mod permissions;
 pub mod preview;
 pub mod registration;
 pub mod reveal;
+pub mod scrolling;
 pub mod session;
 pub mod settings_view;
 pub mod shortcuts;
@@ -120,6 +121,9 @@ pub fn run() {
             clip::copy_text,
             ocr::ocr_status,
             ocr::ocr_recognize,
+            scrolling::scroll_progress,
+            scrolling::scroll_stop,
+            scrolling::scroll_cancel,
         ])
         .setup(move |app| {
             setup(app.handle(), initial)?;
@@ -164,6 +168,7 @@ fn setup(app: &tauri::AppHandle, initial: Cli) -> Result<(), Box<dyn std::error:
     app.manage(state);
     app.manage(docs::Docs::default());
     app.manage(preview::Preview::default());
+    app.manage(scrolling::ScrollControl::default());
 
     shortcuts::apply(app, &settings);
     startup::apply_autostart(app, settings.general.launch_at_login);

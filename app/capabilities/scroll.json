@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "scroll",
+  "description": "Scrolling capture control: progress events, settings for theme, and its stop/cancel commands.",
+  "windows": ["scroll-control"],
+  "permissions": [
+    "core:event:default",
+    "allow-get-settings",
+    "allow-scroll-progress",
+    "allow-scroll-stop",
+    "allow-scroll-cancel"
+  ]
+}

@@ -33,6 +33,12 @@ pub enum FlowError {
     Core(#[from] snapjaw_core::Error),
     #[error("window error: {0}")]
     Tauri(#[from] tauri::Error),
+    /// Scrolling capture could not start; the text carries no paths or names.
+    #[error("{0}")]
+    Scrolling(&'static str),
+    /// Synthetic scrolling (`enigo`) failed.
+    #[error("scrolling failed: {0}")]
+    Input(String),
 }
 
 /// Start a capture for `action` (hotkey, tray or CLI). Ignored while another
@@ -239,7 +245,7 @@ pub fn cancel(app: &AppHandle) {
     end(app);
 }
 
-fn end(app: &AppHandle) {
+pub(crate) fn end(app: &AppHandle) {
     app.state::<AppState>().busy.store(false, Ordering::SeqCst);
 }
 
@@ -251,7 +257,7 @@ fn fail(app: &AppHandle, e: &FlowError) {
     toast(app, &format!("Capture failed: {e}"));
 }
 
-fn deliver_capture(
+pub(crate) fn deliver_capture(
     app: &AppHandle,
     settings: &Settings,
     action: HotkeyAction,

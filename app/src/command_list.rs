@@ -46,4 +46,7 @@ pub const COMMANDS: &[&str] = &[
     "open_history",
     "welcome_finish",
     "open_settings",
+    "scroll_progress",
+    "scroll_stop",
+    "scroll_cancel",
 ];
