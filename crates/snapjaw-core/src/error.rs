@@ -19,6 +19,8 @@ pub enum Error {
     NotFound(i64),
     #[error("invalid timestamp {0}")]
     InvalidTimestamp(i64),
+    #[error("screen capture failed: {0}")]
+    Capture(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

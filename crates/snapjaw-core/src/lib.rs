@@ -1,5 +1,6 @@
 //! SnapJaw core: capture, composition, settings and history. No UI code.
 
+pub mod capture;
 pub mod compose;
 pub mod error;
 pub mod filename;
