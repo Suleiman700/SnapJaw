@@ -3,6 +3,7 @@
 use crate::error::{Error, Result};
 use crate::frames::{FrozenFrames, MonitorFrame};
 use crate::geometry::Rect;
+use image::RgbaImage;
 
 #[cfg(target_os = "macos")]
 pub mod macos;
@@ -86,6 +87,52 @@ pub fn frontmost_app(windows: &[WindowInfo], exclude_pid: Option<u32>) -> Option
         .map(|w| w.app_name.as_str())
 }
 
+/// Monitor geometry, read before any pixels are grabbed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MonitorMeta {
+    pub monitor_id: u32,
+    /// Desktop coordinates (see `XcapSource`).
+    pub bounds: Rect,
+}
+
+/// Capture every monitor on its own thread, so the freeze costs about one monitor's
+/// capture time instead of the sum. Frames keep the order of `metas`; the first
+/// error wins.
+pub fn grab_parallel<F>(metas: &[MonitorMeta], capture: F) -> Result<FrozenFrames>
+where
+    F: Fn(&MonitorMeta) -> Result<RgbaImage> + Sync,
+{
+    if metas.is_empty() {
+        return Err(Error::Capture("no monitors found".into()));
+    }
+    let capture = &capture;
+    let images: Vec<Result<RgbaImage>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = metas
+            .iter()
+            .map(|meta| scope.spawn(move || capture(meta)))
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| {
+                h.join()
+                    .unwrap_or_else(|_| Err(Error::Capture("capture thread panicked".into())))
+            })
+            .collect()
+    });
+    let frames = metas
+        .iter()
+        .zip(images)
+        .map(|(meta, image)| {
+            Ok(MonitorFrame {
+                monitor_id: meta.monitor_id,
+                bounds: meta.bounds,
+                image: image?,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(FrozenFrames { frames })
+}
+
 /// Source of screen pixels and window geometry. Faked in tests.
 pub trait ScreenSource {
     /// Capture every monitor, as close to simultaneously as possible.
@@ -126,14 +173,12 @@ fn cap_err(e: xcap::XCapError) -> Error {
 
 impl ScreenSource for XcapSource {
     fn grab_all(&self) -> Result<FrozenFrames> {
-        let monitors = xcap::Monitor::all().map_err(cap_err)?;
-        if monitors.is_empty() {
-            return Err(Error::Capture("no monitors found".into()));
-        }
-        let frames = monitors
+        // Metadata first (cheap), then all pixel grabs at once.
+        let metas = xcap::Monitor::all()
+            .map_err(cap_err)?
             .iter()
-            .map(|m| -> Result<MonitorFrame> {
-                Ok(MonitorFrame {
+            .map(|m| {
+                Ok(MonitorMeta {
                     monitor_id: m.id().map_err(cap_err)?,
                     bounds: Rect::new(
                         m.x().map_err(cap_err)?,
@@ -141,11 +186,18 @@ impl ScreenSource for XcapSource {
                         m.width().map_err(cap_err)?,
                         m.height().map_err(cap_err)?,
                     ),
-                    image: m.capture_image().map_err(cap_err)?,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        Ok(FrozenFrames { frames })
+        grab_parallel(&metas, |meta| {
+            // `xcap::Monitor` is not `Send` on every OS, so each thread looks its
+            // monitor up again by its centre point (same units as the bounds).
+            let b = meta.bounds;
+            let monitor =
+                xcap::Monitor::from_point(b.x + (b.width / 2) as i32, b.y + (b.height / 2) as i32)
+                    .map_err(cap_err)?;
+            monitor.capture_image().map_err(cap_err)
+        })
     }
 
     fn list_windows(&self) -> Result<Vec<WindowInfo>> {
@@ -264,5 +316,45 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("<redacted>"));
+    }
+
+    #[test]
+    fn grab_parallel_overlaps_captures_and_keeps_order() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let metas: Vec<MonitorMeta> = (0..3)
+            .map(|i| MonitorMeta {
+                monitor_id: i,
+                bounds: Rect::new(i as i32 * 10, 0, 10 + i, 10),
+            })
+            .collect();
+        let running = AtomicUsize::new(0);
+        let peak = AtomicUsize::new(0);
+        let frames = grab_parallel(&metas, |m| {
+            let now = running.fetch_add(1, SeqCst) + 1;
+            peak.fetch_max(now, SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            running.fetch_sub(1, SeqCst);
+            Ok(RgbaImage::new(m.bounds.width, m.bounds.height))
+        })
+        .unwrap();
+        let ids: Vec<u32> = frames.frames.iter().map(|f| f.monitor_id).collect();
+        assert_eq!(ids, vec![0, 1, 2]);
+        assert_eq!(frames.frames[2].image.width(), 12);
+        assert_eq!(
+            peak.load(SeqCst),
+            3,
+            "all monitors captured at the same time"
+        );
+    }
+
+    #[test]
+    fn grab_parallel_reports_errors_and_empty_input() {
+        let metas = [MonitorMeta {
+            monitor_id: 1,
+            bounds: Rect::new(0, 0, 1, 1),
+        }];
+        let err = grab_parallel(&metas, |_| Err(Error::Capture("denied".into())));
+        assert!(matches!(err, Err(Error::Capture(m)) if m == "denied"));
+        assert!(grab_parallel(&[], |_| Ok(RgbaImage::new(1, 1))).is_err());
     }
 }
