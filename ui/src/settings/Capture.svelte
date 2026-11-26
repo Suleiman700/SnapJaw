@@ -1,17 +1,25 @@
 <script lang="ts">
   import { t, type StringKey } from '../lib/i18n';
-  import type { GapFill, MultiLayout, Settings } from '../lib/settings-types';
+  import type { ColorFormat, GapFill, MultiLayout, Settings } from '../lib/settings-types';
   import { LIMITS, clampInt } from './form';
 
   let { settings = $bindable() }: { settings: Settings } = $props();
 
   const GAPS: GapFill[] = ['black', 'transparent', 'white'];
   const LAYOUTS: MultiLayout[] = ['keep_positions', 'stack_vertical', 'stack_grid'];
+  const FORMATS: ColorFormat[] = ['hex', 'rgb'];
+  const ua = navigator.userAgent;
+  const pauseHint: StringKey = ua.includes('Mac')
+    ? 'settings.capture.pauseMediaMac'
+    : ua.includes('Windows')
+      ? 'settings.capture.pauseMediaWindows'
+      : 'settings.capture.pauseMediaLinux';
 </script>
 
 <section class="tab">
   <label class="row"><input type="checkbox" bind:checked={settings.capture.freeze} /> {t('settings.capture.freeze')}</label>
-  <label class="row"><input type="checkbox" bind:checked={settings.capture.pause_media} disabled /> {t('settings.capture.pauseMedia')}</label>
+  <label class="row"><input type="checkbox" bind:checked={settings.capture.pause_media} /> {t('settings.capture.pauseMedia')}</label>
+  <p class="hint">{t(pauseHint)}</p>
   <label class="row"><input type="checkbox" bind:checked={settings.capture.multi_capture} /> {t('settings.capture.multi')}</label>
   <label class="field">
     <span>{t('settings.capture.gapFill')}</span>
@@ -45,4 +53,13 @@
     <input type="range" min={LIMITS.magnifierZoom[0]} max={LIMITS.magnifierZoom[1]} step="1" bind:value={settings.capture.magnifier_zoom} />
   </label>
   <label class="row"><input type="checkbox" bind:checked={settings.capture.screen_confirm} /> {t('settings.capture.screenConfirm')}</label>
+  <label class="field">
+    <span>{t('settings.capture.colorFormat')}</span>
+    <select bind:value={settings.capture.color_format}>
+      {#each FORMATS as f (f)}
+        <option value={f}>{t(`settings.capture.colorFormat.${f}` as StringKey)}</option>
+      {/each}
+    </select>
+  </label>
+  <p class="hint">{t('settings.capture.colorFormatHint')}</p>
 </section>

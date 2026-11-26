@@ -10,6 +10,7 @@
     freezeApplies,
     freezeToOverride,
     isCaptureAction,
+    isToolAction,
     overrideToFreeze,
     type Flag,
     type HotkeyIssue,
@@ -71,6 +72,7 @@
       {#each settings.hotkeys as binding (binding.action)}
         {@const flags = flagsFor(binding.action, issues, status, changed.has(binding.action))}
         {@const capture = isCaptureAction(binding.action)}
+        {@const tool = isToolAction(binding.action)}
         {@const mode = ACTION_MODE[binding.action]}
         <tr class:problem={flags.some((f) => f.kind !== 'not_available')}>
           <th scope="row">{t(`action.${binding.action}` as StringKey)}</th>
@@ -101,12 +103,12 @@
                 <option value="on">{t('settings.hotkeys.freezeOn')}</option>
                 <option value="off">{t('settings.hotkeys.freezeOff')}</option>
               </select>
-            {:else if capture}
+            {:else if capture && !tool}
               <span class="muted">{t('settings.hotkeys.freezeLive')}</span>
             {:else}—{/if}
           </td>
           <td>
-            {#if capture}
+            {#if capture && !tool}
               <select
                 value={binding.after_capture ?? 'default'}
                 aria-label={t('settings.hotkeys.after')}

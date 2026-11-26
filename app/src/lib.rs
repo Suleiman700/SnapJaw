@@ -21,6 +21,7 @@ pub mod ocr;
 pub mod output_files;
 pub mod overlay;
 pub mod paths;
+pub mod pause_media;
 pub mod permissions;
 pub mod pin;
 pub mod preview;
@@ -179,6 +180,7 @@ fn setup(app: &tauri::AppHandle, initial: Cli) -> Result<(), Box<dyn std::error:
     app.manage(preview::Preview::default());
     app.manage(ocr::Ocr::default());
     app.manage(pin::Pins::default());
+    app.manage(pause_media::MediaPause::default());
     app.manage(scrolling::ScrollControl::default());
 
     shortcuts::apply(app, &settings);

@@ -167,8 +167,13 @@ export function flagsFor(
 
 const NOT_CAPTURE: HotkeyAction[] = ['pin_last', 'open_last', 'open_history'];
 
-/** Delay, freeze and after-capture apply only to capture actions. */
+/** The delay applies to capture actions (capture modes and tools). */
 export const isCaptureAction = (action: HotkeyAction): boolean => !NOT_CAPTURE.includes(action);
+
+const TOOLS: HotkeyAction[] = ['ocr', 'color_picker', 'ruler'];
+
+/** OCR, colour picker, ruler: always frozen, no after-capture step (mirrors `HotkeyAction::is_tool`). */
+export const isToolAction = (action: HotkeyAction): boolean => TOOLS.includes(action);
 
 /** Scrolling capture always uses the live screen, so its freeze setting is fixed. */
 export const freezeApplies = (action: HotkeyAction): boolean => isCaptureAction(action) && action !== 'scrolling_capture';
@@ -187,8 +192,8 @@ export const ACTION_MODE: Record<HotkeyAction, StringKey | null> = {
   capture_all_screens: 'mode.all_screens',
   scrolling_capture: 'mode.scrolling',
   ocr: 'mode.region',
-  color_picker: 'mode.region',
-  ruler: 'mode.region',
+  color_picker: null,
+  ruler: null,
   pin_last: null,
   open_last: null,
   open_history: null,

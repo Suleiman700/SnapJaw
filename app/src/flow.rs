@@ -6,6 +6,7 @@ use crate::deliver::{self, Captured};
 use crate::dispatch::{self, Outcome, SaveOutcome};
 use crate::ocr;
 use crate::overlay;
+use crate::pause_media;
 use crate::permissions;
 use crate::registration;
 use crate::scrolling;
@@ -146,6 +147,8 @@ fn start(app: &AppHandle, action: HotkeyAction) -> Result<(), FlowError> {
         focus_monitor,
         shown: false,
     };
+    // Resumed by `end` (spec §2 "Also pause media").
+    pause_media::pause(app, &settings);
     show_overlays(app, session)
 }
 
@@ -311,6 +314,7 @@ pub fn cancel(app: &AppHandle) {
 
 pub(crate) fn end(app: &AppHandle) {
     app.state::<AppState>().busy.store(false, Ordering::SeqCst);
+    pause_media::resume(app);
 }
 
 fn fail(app: &AppHandle, e: &FlowError) {

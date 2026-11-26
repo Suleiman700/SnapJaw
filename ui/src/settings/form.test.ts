@@ -15,6 +15,7 @@ const base: Settings = {
     show_cursor: false,
     magnifier_zoom: 8,
     screen_confirm: false,
+    color_format: 'hex',
   },
   hotkeys: [
     { action: 'capture_region', accelerator: 'Alt+Shift+1', delay_secs: 0, freeze: null, after_capture: null },

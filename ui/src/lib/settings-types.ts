@@ -30,6 +30,7 @@ export const HOTKEY_ACTIONS: HotkeyAction[] = [
 ];
 
 export type AfterCapture = 'open_editor' | 'instant' | 'copy_with_preview' | 'pin';
+export type ColorFormat = 'hex' | 'rgb';
 export type GapFill = 'black' | 'transparent' | 'white';
 export type MultiLayout = 'keep_positions' | 'stack_vertical' | 'stack_grid';
 export type ImageFormat = 'png' | 'jpeg' | 'webp';
@@ -64,6 +65,7 @@ export interface Settings {
     show_cursor: boolean;
     magnifier_zoom: number;
     screen_confirm: boolean;
+    color_format: ColorFormat;
   };
   hotkeys: HotkeyBinding[];
   output: {

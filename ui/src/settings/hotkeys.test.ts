@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { displayAccel, flagsFor, freezeApplies, freezeToOverride, isCaptureAction, keyName, overrideToFreeze, recordKey, type KeyEventLike } from './hotkeys';
+import { displayAccel, flagsFor, freezeApplies, freezeToOverride, isCaptureAction, isToolAction, keyName, overrideToFreeze, recordKey, type KeyEventLike } from './hotkeys';
 
 const press = (code: string, mods: Partial<KeyEventLike> = {}): KeyEventLike => ({
   key: '',
@@ -63,6 +63,14 @@ describe('row flags and overrides', () => {
     expect(['default', 'on', 'off'].map((o) => overrideToFreeze(o as 'default' | 'on' | 'off'))).toEqual([null, true, false]);
     expect(isCaptureAction('capture_window')).toBe(true);
     expect(isCaptureAction('open_history')).toBe(false);
+  });
+
+  it('knows the tool actions', () => {
+    expect(isToolAction('ocr')).toBe(true);
+    expect(isToolAction('color_picker')).toBe(true);
+    expect(isToolAction('ruler')).toBe(true);
+    expect(isToolAction('capture_region')).toBe(false);
+    expect(isCaptureAction('ruler')).toBe(true);
   });
 });
 
