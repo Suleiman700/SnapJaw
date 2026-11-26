@@ -186,8 +186,11 @@ impl Settings {
 #[derive(Debug)]
 pub struct Loaded {
     pub settings: Settings,
-    /// The file was unreadable JSON; it was moved to `backup_path()`.
+    /// The file was unreadable (not UTF-8 or not valid settings JSON); it was moved to `backup_path()`.
     pub recovered_from_corrupt: bool,
+    /// The file was written by a newer app version (`Some(file_version)`). It was copied to
+    /// `<path>.v<N>.bak` and the known fields were loaded.
+    pub newer_version: Option<u32>,
 }
 
 /// Reads and atomically writes `settings.json`.
@@ -208,23 +211,41 @@ impl SettingsStore {
         with_suffix(&self.path, ".bak")
     }
 
+    /// Missing file: defaults. Newer-version file: copied to `<path>.v<N>.bak`, known fields
+    /// loaded. Older version: migrated. Any unreadable or invalid file (bad UTF-8, bad JSON, or
+    /// a single invalid value such as a wrong type or unknown enum variant) resets the WHOLE file
+    /// to defaults; the original is kept as `backup_path()` and `recovered_from_corrupt` is set.
     pub fn load(&self) -> Result<Loaded> {
-        let text = match fs::read_to_string(&self.path) {
-            Ok(t) => t,
+        let bytes = match fs::read(&self.path) {
+            Ok(b) => b,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(Loaded {
                     settings: Settings::default(),
                     recovered_from_corrupt: false,
+                    newer_version: None,
                 });
             }
             Err(e) => return Err(e.into()),
         };
-        match serde_json::from_str::<Settings>(&text) {
+        match serde_json::from_slice::<Settings>(&bytes) {
             Ok(mut settings) => {
+                let file_version = settings.version;
+                let mut newer_version = None;
+                if file_version > SETTINGS_VERSION {
+                    fs::copy(
+                        &self.path,
+                        with_suffix(&self.path, &format!(".v{file_version}.bak")),
+                    )?;
+                    tracing::warn!(file_version, "settings file was written by a newer version");
+                    newer_version = Some(file_version);
+                } else if file_version < SETTINGS_VERSION {
+                    migrate(&mut settings, file_version);
+                }
                 settings.normalize();
                 Ok(Loaded {
                     settings,
                     recovered_from_corrupt: false,
+                    newer_version,
                 })
             }
             Err(err) => {
@@ -233,6 +254,7 @@ impl SettingsStore {
                 Ok(Loaded {
                     settings: Settings::default(),
                     recovered_from_corrupt: true,
+                    newer_version: None,
                 })
             }
         }
@@ -249,6 +271,11 @@ impl SettingsStore {
         Ok(())
     }
 }
+
+/// Upgrades a settings document written by an older version (`from < SETTINGS_VERSION`).
+/// Currently a no-op: version 1 is the first version. Future versions add steps such as
+/// `if from < 2 { ... }`, each converting the fields that changed.
+fn migrate(_settings: &mut Settings, _from: u32) {}
 
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut s = path.as_os_str().to_owned();
@@ -314,6 +341,58 @@ mod tests {
         assert_eq!(loaded.settings, Settings::default());
         assert_eq!(fs::read_to_string(st.backup_path()).unwrap(), "{ not json");
         assert!(!st.path().exists());
+    }
+
+    #[test]
+    fn non_utf8_file_is_recovered_as_corrupt() {
+        let (_d, st) = store();
+        fs::create_dir_all(st.path().parent().unwrap()).unwrap();
+        let bytes: [u8; 4] = [0xff, 0xfe, 0x00, b'{'];
+        fs::write(st.path(), bytes).unwrap();
+        let loaded = st.load().unwrap();
+        assert!(loaded.recovered_from_corrupt);
+        assert_eq!(loaded.settings, Settings::default());
+        assert_eq!(fs::read(st.backup_path()).unwrap(), bytes);
+        assert!(!st.path().exists());
+    }
+
+    #[test]
+    fn newer_version_is_copied_and_known_fields_load() {
+        let (_d, st) = store();
+        fs::create_dir_all(st.path().parent().unwrap()).unwrap();
+        let original = r#"{"version":2,"capture":{"freeze":false}}"#;
+        fs::write(st.path(), original).unwrap();
+        let loaded = st.load().unwrap();
+        assert_eq!(loaded.newer_version, Some(2));
+        assert!(!loaded.recovered_from_corrupt);
+        assert!(!loaded.settings.capture.freeze);
+        assert_eq!(loaded.settings.version, SETTINGS_VERSION);
+        let copy = with_suffix(st.path(), ".v2.bak");
+        assert_eq!(fs::read_to_string(&copy).unwrap(), original);
+        assert!(st.path().exists());
+    }
+
+    #[test]
+    fn older_version_loads_without_newer_flag() {
+        let (_d, st) = store();
+        fs::create_dir_all(st.path().parent().unwrap()).unwrap();
+        fs::write(st.path(), r#"{"version":0}"#).unwrap();
+        let loaded = st.load().unwrap();
+        assert_eq!(loaded.settings.version, SETTINGS_VERSION);
+        assert_eq!(loaded.newer_version, None);
+        assert!(!loaded.recovered_from_corrupt);
+    }
+
+    #[test]
+    fn invalid_enum_value_resets_whole_file_and_keeps_backup() {
+        let (_d, st) = store();
+        fs::create_dir_all(st.path().parent().unwrap()).unwrap();
+        let original = r#"{"general":{"theme":"purple"}}"#;
+        fs::write(st.path(), original).unwrap();
+        let loaded = st.load().unwrap();
+        assert!(loaded.recovered_from_corrupt);
+        assert_eq!(loaded.settings, Settings::default());
+        assert_eq!(fs::read_to_string(st.backup_path()).unwrap(), original);
     }
 
     #[test]
