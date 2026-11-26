@@ -1,3 +1,4 @@
+use crate::color::ColorFormat;
 use crate::compose::{GapFill, MultiLayout, OutputResolution};
 use crate::error::Result;
 use crate::filename::DEFAULT_PATTERN;
@@ -58,6 +59,8 @@ pub struct CaptureSettings {
     pub magnifier_zoom: u8,
     /// Active-screen mode waits for a click before capturing.
     pub screen_confirm: bool,
+    /// What a colour-picker click copies (Shift+click copies the other format).
+    pub color_format: ColorFormat,
 }
 
 impl Default for CaptureSettings {
@@ -72,6 +75,7 @@ impl Default for CaptureSettings {
             show_cursor: false,
             magnifier_zoom: 8,
             screen_confirm: false,
+            color_format: ColorFormat::Hex,
         }
     }
 }
@@ -168,10 +172,14 @@ impl Settings {
         self.hotkeys.iter().find(|b| b.action == action)
     }
 
-    /// Scrolling capture always needs the live screen, so it never freezes.
+    /// Scrolling capture always needs the live screen, so it never freezes; the
+    /// tools (OCR, colour picker, ruler) always work on a frozen screen.
     pub fn effective_freeze(&self, action: HotkeyAction) -> bool {
         if action == HotkeyAction::ScrollingCapture {
             return false;
+        }
+        if action.is_tool() {
+            return true;
         }
         self.binding(action)
             .and_then(|b| b.freeze)
@@ -623,5 +631,34 @@ mod tests {
             s.effective_after_capture(HotkeyAction::CaptureWindow),
             AfterCapture::Instant
         );
+    }
+
+    #[test]
+    fn tools_always_freeze() {
+        let mut s = Settings::default();
+        s.capture.freeze = false;
+        for b in &mut s.hotkeys {
+            b.freeze = Some(false);
+        }
+        for tool in [
+            HotkeyAction::Ocr,
+            HotkeyAction::ColorPicker,
+            HotkeyAction::Ruler,
+        ] {
+            assert!(s.effective_freeze(tool), "{tool:?}");
+        }
+        assert!(!s.effective_freeze(HotkeyAction::CaptureRegion));
+    }
+
+    #[test]
+    fn color_format_defaults_to_hex_and_old_files_load() {
+        assert_eq!(
+            Settings::default().capture.color_format,
+            crate::color::ColorFormat::Hex
+        );
+        let c: CaptureSettings = serde_json::from_str(r#"{"freeze":false}"#).unwrap();
+        assert_eq!(c.color_format, crate::color::ColorFormat::Hex);
+        let c: CaptureSettings = serde_json::from_str(r#"{"color_format":"rgb"}"#).unwrap();
+        assert_eq!(c.color_format, crate::color::ColorFormat::Rgb);
     }
 }

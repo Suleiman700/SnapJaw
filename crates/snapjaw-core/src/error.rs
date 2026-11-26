@@ -31,6 +31,11 @@ pub enum Error {
     /// Engine failure. Never carries recognised text.
     #[error("text recognition failed: {0}")]
     Ocr(String),
+    /// Media control cannot run here; the text tells the user what to do.
+    #[error("{0}")]
+    MediaUnavailable(&'static str),
+    #[error("media control failed: {0}")]
+    Media(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

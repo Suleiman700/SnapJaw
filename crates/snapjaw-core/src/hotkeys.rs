@@ -33,11 +33,21 @@ impl HotkeyAction {
         HotkeyAction::OpenHistory,
     ];
 
-    /// Actions that open the capture overlay and honour delay/freeze/after-capture.
+    /// Actions that open the capture overlay and honour the delay. Capture modes
+    /// also honour freeze and after-capture; tools (`is_tool`) always freeze and
+    /// have no after-capture step.
     pub fn is_capture(self) -> bool {
         !matches!(
             self,
             HotkeyAction::PinLast | HotkeyAction::OpenLast | HotkeyAction::OpenHistory
+        )
+    }
+
+    /// OCR, colour picker and ruler: a frozen overlay with that tool (spec §2).
+    pub fn is_tool(self) -> bool {
+        matches!(
+            self,
+            HotkeyAction::Ocr | HotkeyAction::ColorPicker | HotkeyAction::Ruler
         )
     }
 }
@@ -506,5 +516,22 @@ mod tests {
         assert!(HotkeyAction::CaptureRegion.is_capture());
         assert!(HotkeyAction::Ocr.is_capture());
         assert!(!HotkeyAction::OpenHistory.is_capture());
+    }
+
+    #[test]
+    fn tool_actions() {
+        let tools: Vec<HotkeyAction> = HotkeyAction::ALL
+            .into_iter()
+            .filter(|a| a.is_tool())
+            .collect();
+        assert_eq!(
+            tools,
+            vec![
+                HotkeyAction::Ocr,
+                HotkeyAction::ColorPicker,
+                HotkeyAction::Ruler
+            ]
+        );
+        assert!(tools.iter().all(|a| a.is_capture()));
     }
 }
