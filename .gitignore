@@ -3,3 +3,7 @@
 .DS_Store
 *.png
 !docs/**/*.png
+!app/icons/*.png
+node_modules/
+ui/dist/
+app/gen/
