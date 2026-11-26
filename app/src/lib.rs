@@ -1,5 +1,7 @@
 //! SnapJaw desktop shell (Tauri 2) on top of `snapjaw-core`.
 
+pub mod logging;
+
 /// Starts the app. Plan 1b-ii fills in tray, hotkeys and the capture flow.
 pub fn run() {
     tauri::Builder::default()
