@@ -167,7 +167,12 @@ snapjaw/
      - Default `{app}_{stamp}_{rand}`, e.g. `chrome_261126143005_482913.png` (owner decision 2026-11-26).
      - `{app}` is the captured window's app for window captures, otherwise the frontmost app when the capture started. It is lowercased, with `.exe`/`.app` stripped and other characters replaced by `-`. If unknown, it is `screen`.
      - History files use the same name: `<history root>/<MM-YYYY>/<name>.png` and `<name>.thumb.png`.
-   - Format PNG or JPG plus quality.
+   - Format, with its own compression setting (owner decision 2026-11-26):
+     - PNG (lossless): compression level 1–9, default 6.
+     - JPG: quality 1–100, default 85.
+     - WebP (lossless).
+     - PNG is the default format.
+   - Resolution: Native (sharpest; uses the highest density of the screens a selection touches) or Standard 1× (desktop units; smaller files). Default Native.
 5. **History:** enable/disable, location (folder picker; default = private app-data folder), auto-delete after N days (default 30), max size in MB (default 2048). Starred items are never auto-deleted. "Clear all" requires confirmation; the confirm dialog has an "also delete starred" checkbox (off by default).
 6. **Permissions (macOS):** Screen Recording and Accessibility status, with buttons that open System Settings.
 
@@ -227,7 +232,7 @@ Approved by the owner on 2026-11-26. Adding anything else requires new approval.
 |---|---|---|
 | App shell | `tauri` 2, `tauri-plugin-global-shortcut`, `tauri-plugin-clipboard-manager`, `tauri-plugin-autostart`, `tauri-plugin-notification`, `tauri-plugin-single-instance` | MIT/Apache-2.0 |
 | Capture | `xcap` | Apache-2.0 |
-| Images | `image` | MIT/Apache-2.0 |
+| Images | `image` (features png, jpeg, webp → `image-webp`, approved 2026-11-26) | MIT/Apache-2.0 |
 | Storage | `rusqlite` (bundled SQLite) | MIT (SQLite: public domain) |
 | Basics | `serde`, `serde_json`, `thiserror`, `tracing` | MIT/Apache-2.0 |
 | macOS OCR | `objc2`, `objc2-vision` | MIT |
