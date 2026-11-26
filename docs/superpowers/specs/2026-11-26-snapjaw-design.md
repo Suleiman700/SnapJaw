@@ -95,7 +95,7 @@ snapjaw/
 - **Capture:** `id`, `created_at`, `mode`, `source_rects[]`, `image_path`, `thumb_path`, `annotations` (vector JSON document, re-editable), `notes`, `ocr_text`, `starred`, `size_bytes`.
 - **Save folder (owner decision 2026-11-26):**
   - First-run setup asks which folder saved screenshots go to. The user may skip it.
-  - While no folder is chosen (`save_folder = None`), every capture that saves to a file shows a folder picker. Cancelling the picker skips the file save, but the clipboard copy and history entry still happen.
+  - While no folder is chosen (`save_folder = None`), a capture that saves to a file shows a folder picker. The picked folder becomes the save folder, so later captures save there without asking (owner decision 2026-11-26). Cancelling the picker skips the file save, but the clipboard copy and history entry still happen, and the next capture asks again.
   - The folder can be changed any time in Settings → Output. Save As always asks.
 - **History storage:**
   - Location is separately choosable in Settings → History (owner decision 2026-11-26). Default (`location = None`) is the OS app-data directory.

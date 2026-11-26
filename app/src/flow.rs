@@ -291,11 +291,13 @@ fn deliver_capture(
         }
     }
     if steps.save {
-        let folder = settings
-            .output
-            .save_folder
-            .clone()
-            .or_else(|| ask_folder(app));
+        let folder = settings.output.save_folder.clone().or_else(|| {
+            let picked = ask_folder(app);
+            if let Some(dir) = &picked {
+                remember_folder(app, dir);
+            }
+            picked
+        });
         outcome.save = match folder {
             None => SaveOutcome::NoFolder,
             Some(dir) => {
@@ -355,13 +357,24 @@ fn deliver_capture(
     Ok(())
 }
 
-/// No save folder chosen yet: ask for this capture only (spec §3, owner decision).
+/// No save folder chosen yet: ask once. The picked folder becomes the save folder
+/// (owner decision 2026-11-26), so later captures save there without asking.
 fn ask_folder(app: &AppHandle) -> Option<PathBuf> {
     app.dialog()
         .file()
-        .set_title("Choose a folder for this screenshot")
+        .set_title("Choose where SnapJaw saves screenshots")
         .blocking_pick_folder()
         .and_then(|p| p.into_path().ok())
+}
+
+/// Store a folder picked during a capture as the save folder and persist settings.
+fn remember_folder(app: &AppHandle, dir: &std::path::Path) {
+    let state = app.state::<AppState>();
+    let mut settings = lock(&state.settings);
+    settings.output.save_folder = Some(dir.to_path_buf());
+    if let Err(e) = state.store.save(&settings) {
+        tracing::warn!(error = %e, "settings could not be saved");
+    }
 }
 
 pub fn toast(app: &AppHandle, text: &str) {
