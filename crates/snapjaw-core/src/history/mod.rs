@@ -1,4 +1,10 @@
 //! Capture history: image files on disk + SQLite index with FTS5 search.
+//!
+//! Layout under the chosen root: `history.db` plus `MM-YYYY/<id>.png` and
+//! `MM-YYYY/<id>.thumb.png` (month from `created_at`, UTC). The root is restricted
+//! to the current user only when this module creates it; folders the user picked
+//! and their permissions are never changed. Month folders created here are
+//! restricted to the current user.
 
 use crate::error::{Error, Result};
 use crate::mode::CaptureMode;
@@ -103,10 +109,15 @@ pub struct HistoryStore {
 }
 
 impl HistoryStore {
-    /// Open (or create) the history at `root`, restricted to the current user.
+    /// Open (or create) the history at `root`.
+    ///
+    /// If `root` does not exist it is created and restricted to the current user.
+    /// A folder the user already picked keeps its permissions untouched.
     pub fn open(root: &Path) -> Result<Self> {
-        fs::create_dir_all(root)?;
-        restrict_to_user(root)?;
+        if !root.exists() {
+            fs::create_dir_all(root)?;
+            restrict_to_user(root)?;
+        }
         let conn = Connection::open(root.join("history.db"))?;
         conn.execute_batch(SCHEMA)?;
         Ok(Self {
@@ -122,9 +133,13 @@ impl HistoryStore {
     pub fn insert(&mut self, new: NewCapture<'_>) -> Result<CaptureRecord> {
         let when = DateTime::from_timestamp_millis(new.created_at)
             .ok_or(Error::InvalidTimestamp(new.created_at))?;
-        let rel_dir =
-            PathBuf::from(format!("{:04}", when.year())).join(format!("{:02}", when.month()));
-        fs::create_dir_all(self.root.join(&rel_dir))?;
+        // Month folder `MM-YYYY` (UTC). Only a folder created here is restricted to the user.
+        let rel_dir = PathBuf::from(format!("{:02}-{:04}", when.month(), when.year()));
+        let month_dir = self.root.join(&rel_dir);
+        if !month_dir.exists() {
+            fs::create_dir_all(&month_dir)?;
+            restrict_to_user(&month_dir)?;
+        }
         let size = (new.image_png.len() + new.thumb_png.len()) as i64;
 
         let tx = self.conn.transaction()?;
@@ -398,10 +413,10 @@ pub(crate) mod tests {
     fn insert_writes_files_and_record() {
         let (_d, mut s) = store();
         let r = add(&mut s, T, CaptureMode::Region);
-        assert!(r.image_path.ends_with(format!("2026/11/{}.png", r.id)));
+        assert!(r.image_path.ends_with(format!("11-2026/{}.png", r.id)));
         assert!(
             r.thumb_path
-                .ends_with(format!("2026/11/{}.thumb.png", r.id))
+                .ends_with(format!("11-2026/{}.thumb.png", r.id))
         );
         assert_eq!(std::fs::read(&r.image_path).unwrap(), b"img");
         assert_eq!(r.size_bytes, 5);
@@ -416,6 +431,22 @@ pub(crate) mod tests {
         let (_d, s) = store();
         let mode = std::fs::metadata(s.root()).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn existing_root_permissions_are_untouched() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("picked");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut s = HistoryStore::open(&root).unwrap();
+        let r = add(&mut s, T, CaptureMode::Region);
+        let mode_of = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode_of(&root), 0o755);
+        assert_eq!(mode_of(&s.root().join("11-2026")), 0o700);
+        assert!(r.image_path.starts_with(&root));
     }
 
     #[test]
@@ -632,9 +663,7 @@ pub(crate) mod tests {
         });
         assert!(res.is_err());
         assert_eq!(
-            std::fs::read_dir(s.root().join("2026").join("11"))
-                .unwrap()
-                .count(),
+            std::fs::read_dir(s.root().join("11-2026")).unwrap().count(),
             0
         );
         s.conn.execute_batch("DROP TRIGGER fail_link").unwrap();
