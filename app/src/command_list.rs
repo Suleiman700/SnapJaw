@@ -20,4 +20,7 @@ pub const COMMANDS: &[&str] = &[
     "copy_text",
     "ocr_status",
     "ocr_recognize",
+    "preview_init",
+    "preview_open",
+    "preview_dismiss",
 ];

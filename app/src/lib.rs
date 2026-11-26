@@ -21,6 +21,7 @@ pub mod output_files;
 pub mod overlay;
 pub mod paths;
 pub mod permissions;
+pub mod preview;
 pub mod registration;
 pub mod reveal;
 pub mod session;
@@ -83,6 +84,9 @@ pub fn run() {
             editor::editor_save_as,
             editor::editor_reveal,
             editor::editor_delete,
+            preview::preview_init,
+            preview::preview_open,
+            preview::preview_dismiss,
             clip::copy_png,
             clip::copy_text,
             ocr::ocr_status,
@@ -127,8 +131,10 @@ fn setup(app: &tauri::AppHandle, initial: Cli) -> Result<(), Box<dyn std::error:
     let mut state = AppState::new(paths, store, settings.clone(), history);
     // Plan 1c: these windows take over after a capture (see dispatch::route).
     state.handlers.editor = Some(Box::new(editor::open_delivered));
+    state.handlers.preview = Some(Box::new(preview::show_delivered));
     app.manage(state);
     app.manage(docs::Docs::default());
+    app.manage(preview::Preview::default());
 
     shortcuts::apply(app, &settings);
     startup::apply_autostart(app, settings.general.launch_at_login);

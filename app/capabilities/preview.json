@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "preview",
+  "description": "Copy + thumbnail preview: its own three commands and settings for theme.",
+  "windows": ["preview"],
+  "permissions": [
+    "core:event:default",
+    "allow-get-settings",
+    "allow-preview-init",
+    "allow-preview-open",
+    "allow-preview-dismiss"
+  ]
+}

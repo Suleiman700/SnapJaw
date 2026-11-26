@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 const CAPABILITIES: &[(&str, &str)] = &[
     ("overlay", include_str!("../capabilities/overlay.json")),
     ("editor", include_str!("../capabilities/editor.json")),
+    ("preview", include_str!("../capabilities/preview.json")),
 ];
 
 fn granted_commands(json: &str) -> Vec<String> {
