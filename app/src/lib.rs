@@ -1,6 +1,7 @@
 //! SnapJaw desktop shell (Tauri 2) on top of `snapjaw-core`.
 
 pub mod cli;
+pub mod coords;
 pub mod deliver;
 pub mod dispatch;
 pub mod logging;
