@@ -25,13 +25,34 @@ impl GapFill {
     }
 }
 
-/// Crop `area` (desktop coordinates) out of the frozen frames at the highest
-/// pixel density of the monitors it touches.
-pub fn crop(frames: &FrozenFrames, area: Rect, fill: GapFill) -> Result<RgbaImage> {
+/// Output pixel density.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputResolution {
+    /// Highest density among the monitors a selection touches (sharpest).
+    #[default]
+    Native,
+    /// One output pixel per desktop unit (smaller files; points on macOS).
+    Standard,
+}
+
+/// Crop `area` (desktop coordinates) out of the frozen frames, at the highest
+/// pixel density of the monitors it touches (`Native`) or 1 px per desktop
+/// unit (`Standard`).
+pub fn crop(
+    frames: &FrozenFrames,
+    area: Rect,
+    fill: GapFill,
+    resolution: OutputResolution,
+) -> Result<RgbaImage> {
     if area.is_empty() {
         return Err(Error::EmptySelection);
     }
-    let scale = frames.max_scale_for(&area).ok_or(Error::OutsideScreens)?;
+    let native = frames.max_scale_for(&area).ok_or(Error::OutsideScreens)?;
+    let scale = match resolution {
+        OutputResolution::Native => native,
+        OutputResolution::Standard => 1.0,
+    };
     Ok(crop_at(frames, area, fill, scale))
 }
 
@@ -92,23 +113,29 @@ pub enum MultiLayout {
     StackGrid,
 }
 
-/// Compose several areas into one image at a single, highest-needed scale.
+/// Compose several areas into one image at a single scale: the highest needed
+/// (`Native`) or 1.0 (`Standard`).
 pub fn compose_areas(
     frames: &FrozenFrames,
     areas: &[Rect],
     layout: MultiLayout,
     fill: GapFill,
     padding: u32,
+    resolution: OutputResolution,
 ) -> Result<RgbaImage> {
     let areas: Vec<Rect> = areas.iter().copied().filter(|a| !a.is_empty()).collect();
     if areas.is_empty() {
         return Err(Error::EmptySelection);
     }
-    let scale = areas
+    let native = areas
         .iter()
         .filter_map(|a| frames.max_scale_for(a))
         .reduce(f64::max)
         .ok_or(Error::OutsideScreens)?;
+    let scale = match resolution {
+        OutputResolution::Native => native,
+        OutputResolution::Standard => 1.0,
+    };
     Ok(match layout {
         MultiLayout::KeepPositions => keep_positions(frames, &areas, fill, scale),
         MultiLayout::StackVertical => {
@@ -191,7 +218,13 @@ mod tests {
         let mut m = mon(1, Rect::new(0, 0, 100, 100), 1, BLUE);
         m.image.put_pixel(10, 20, RED);
         let frames = FrozenFrames { frames: vec![m] };
-        let out = crop(&frames, Rect::new(10, 20, 5, 5), GapFill::Black).unwrap();
+        let out = crop(
+            &frames,
+            Rect::new(10, 20, 5, 5),
+            GapFill::Black,
+            OutputResolution::Native,
+        )
+        .unwrap();
         assert_eq!(out.dimensions(), (5, 5));
         assert_eq!(*out.get_pixel(0, 0), RED);
         assert_eq!(*out.get_pixel(1, 1), BLUE);
@@ -202,7 +235,13 @@ mod tests {
         let frames = FrozenFrames {
             frames: vec![mon(1, Rect::new(0, 0, 100, 50), 2, BLUE)],
         };
-        let out = crop(&frames, Rect::new(10, 10, 20, 10), GapFill::Black).unwrap();
+        let out = crop(
+            &frames,
+            Rect::new(10, 10, 20, 10),
+            GapFill::Black,
+            OutputResolution::Native,
+        )
+        .unwrap();
         assert_eq!(out.dimensions(), (40, 20));
     }
 
@@ -214,7 +253,13 @@ mod tests {
                 mon(2, Rect::new(100, 0, 100, 100), 2, BLUE),
             ],
         };
-        let out = crop(&frames, Rect::new(90, 0, 20, 10), GapFill::Black).unwrap();
+        let out = crop(
+            &frames,
+            Rect::new(90, 0, 20, 10),
+            GapFill::Black,
+            OutputResolution::Native,
+        )
+        .unwrap();
         assert_eq!(out.dimensions(), (40, 20));
         assert!(close(*out.get_pixel(5, 5), RED));
         assert!(close(*out.get_pixel(30, 5), BLUE));
@@ -228,7 +273,13 @@ mod tests {
                 mon(2, Rect::new(200, 0, 100, 100), 1, BLUE),
             ],
         };
-        let out = crop(&frames, Rect::new(50, 0, 200, 10), GapFill::Transparent).unwrap();
+        let out = crop(
+            &frames,
+            Rect::new(50, 0, 200, 10),
+            GapFill::Transparent,
+            OutputResolution::Native,
+        )
+        .unwrap();
         assert_eq!(out.dimensions(), (200, 10));
         assert_eq!(*out.get_pixel(10, 5), RED);
         assert_eq!(out.get_pixel(100, 5).0[3], 0);
@@ -241,11 +292,21 @@ mod tests {
             frames: vec![mon(1, Rect::new(0, 0, 10, 10), 1, RED)],
         };
         assert!(matches!(
-            crop(&frames, Rect::new(0, 0, 0, 5), GapFill::Black),
+            crop(
+                &frames,
+                Rect::new(0, 0, 0, 5),
+                GapFill::Black,
+                OutputResolution::Native
+            ),
             Err(Error::EmptySelection)
         ));
         assert!(matches!(
-            crop(&frames, Rect::new(50, 50, 5, 5), GapFill::Black),
+            crop(
+                &frames,
+                Rect::new(50, 50, 5, 5),
+                GapFill::Black,
+                OutputResolution::Native
+            ),
             Err(Error::OutsideScreens)
         ));
     }
@@ -261,6 +322,45 @@ mod tests {
         );
     }
 
+    #[test]
+    fn standard_on_hidpi_gives_desktop_units() {
+        let frames = FrozenFrames {
+            frames: vec![mon(1, Rect::new(0, 0, 100, 50), 2, BLUE)],
+        };
+        let out = crop(
+            &frames,
+            Rect::new(10, 10, 20, 10),
+            GapFill::Black,
+            OutputResolution::Standard,
+        )
+        .unwrap();
+        assert_eq!(out.dimensions(), (20, 10));
+        assert!(close(*out.get_pixel(5, 5), BLUE));
+    }
+
+    #[test]
+    fn standard_across_mixed_dpi_places_marker_exactly() {
+        // Monitor 1 is 1x; marker at image (95, 4) is desktop (95, 4).
+        let mut m1 = mon(1, Rect::new(0, 0, 100, 100), 1, RED);
+        m1.image.put_pixel(95, 4, GREEN);
+        let frames = FrozenFrames {
+            frames: vec![m1, mon(2, Rect::new(100, 0, 100, 100), 2, BLUE)],
+        };
+        let out = crop(
+            &frames,
+            Rect::new(90, 0, 20, 10),
+            GapFill::Black,
+            OutputResolution::Standard,
+        )
+        .unwrap();
+        assert_eq!(out.dimensions(), (20, 10));
+        // Desktop (95, 4) -> output (5, 4).
+        assert_eq!(*out.get_pixel(5, 4), GREEN);
+        assert_eq!(*out.get_pixel(4, 4), RED);
+        assert_eq!(*out.get_pixel(6, 4), RED);
+        assert!(close(*out.get_pixel(15, 5), BLUE));
+    }
+
     const GREEN: Rgba<u8> = Rgba([0, 255, 0, 255]);
 
     #[test]
@@ -271,7 +371,13 @@ mod tests {
         let frames = FrozenFrames {
             frames: vec![mon(1, Rect::new(0, 0, 100, 100), 1, RED), m2],
         };
-        let out = crop(&frames, Rect::new(90, 0, 40, 30), GapFill::Black).unwrap();
+        let out = crop(
+            &frames,
+            Rect::new(90, 0, 40, 30),
+            GapFill::Black,
+            OutputResolution::Native,
+        )
+        .unwrap();
         assert_eq!(out.dimensions(), (80, 60));
         // Desktop (110, 15) -> output ((110 - 90) * 2, 15 * 2) = (40, 30).
         assert_eq!(*out.get_pixel(40, 30), GREEN);
@@ -290,7 +396,13 @@ mod tests {
         m.image.put_pixel(10, 20, GREEN);
         let frames = FrozenFrames { frames: vec![m] };
         // Area x -60..-20, y 5..25: only x -50..-20 is on-screen.
-        let out = crop(&frames, Rect::new(-60, 5, 40, 20), GapFill::Transparent).unwrap();
+        let out = crop(
+            &frames,
+            Rect::new(-60, 5, 40, 20),
+            GapFill::Transparent,
+            OutputResolution::Native,
+        )
+        .unwrap();
         assert_eq!(out.dimensions(), (80, 40));
         // Off-screen gap: output columns 0..20 (desktop -60..-50).
         assert_eq!(out.get_pixel(0, 0).0[3], 0);
@@ -321,6 +433,7 @@ mod tests {
             MultiLayout::KeepPositions,
             GapFill::White,
             0,
+            OutputResolution::Native,
         )
         .unwrap();
         assert_eq!(out.dimensions(), (40, 10));
@@ -339,6 +452,7 @@ mod tests {
             MultiLayout::StackVertical,
             GapFill::Black,
             4,
+            OutputResolution::Native,
         )
         .unwrap();
         assert_eq!(out.dimensions(), (20, 19));
@@ -355,8 +469,15 @@ mod tests {
             Rect::new(20, 0, 10, 10),
             Rect::new(40, 0, 10, 10),
         ];
-        let out =
-            compose_areas(&frames, &areas, MultiLayout::StackGrid, GapFill::Black, 2).unwrap();
+        let out = compose_areas(
+            &frames,
+            &areas,
+            MultiLayout::StackGrid,
+            GapFill::Black,
+            2,
+            OutputResolution::Native,
+        )
+        .unwrap();
         assert_eq!(out.dimensions(), (22, 22));
         assert_eq!(*out.get_pixel(15, 15), GapFill::Black.rgba());
     }
@@ -371,9 +492,10 @@ mod tests {
             MultiLayout::KeepPositions,
             GapFill::Black,
             0,
+            OutputResolution::Native,
         )
         .unwrap();
-        let b = crop(&frames, area, GapFill::Black).unwrap();
+        let b = crop(&frames, area, GapFill::Black, OutputResolution::Native).unwrap();
         assert_eq!(a, b);
     }
 
@@ -386,7 +508,8 @@ mod tests {
                 &[Rect::new(0, 0, 0, 0)],
                 MultiLayout::KeepPositions,
                 GapFill::Black,
-                0
+                0,
+                OutputResolution::Native,
             ),
             Err(Error::EmptySelection)
         ));
@@ -396,7 +519,8 @@ mod tests {
                 &[Rect::new(500, 500, 5, 5)],
                 MultiLayout::StackVertical,
                 GapFill::Black,
-                0
+                0,
+                OutputResolution::Native,
             ),
             Err(Error::OutsideScreens)
         ));

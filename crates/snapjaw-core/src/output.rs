@@ -1,5 +1,6 @@
 use crate::error::Result;
-use image::codecs::{jpeg::JpegEncoder, png::PngEncoder};
+use image::codecs::png::{CompressionType, FilterType as PngFilter};
+use image::codecs::{jpeg::JpegEncoder, png::PngEncoder, webp::WebPEncoder};
 use image::{ExtendedColorType, ImageEncoder, Rgb, RgbImage, RgbaImage, imageops};
 use serde::{Deserialize, Serialize};
 
@@ -9,6 +10,7 @@ pub enum ImageFormat {
     #[default]
     Png,
     Jpeg,
+    Webp,
 }
 
 impl ImageFormat {
@@ -16,17 +18,43 @@ impl ImageFormat {
         match self {
             ImageFormat::Png => "png",
             ImageFormat::Jpeg => "jpg",
+            ImageFormat::Webp => "webp",
+        }
+    }
+}
+
+/// How `encode` compresses an image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EncodeOptions {
+    pub format: ImageFormat,
+    /// PNG zlib level 1 (fastest) ..= 9 (smallest). Clamped.
+    pub png_level: u8,
+    /// JPEG quality 1 ..= 100. Clamped.
+    pub jpeg_quality: u8,
+}
+
+impl Default for EncodeOptions {
+    fn default() -> Self {
+        Self {
+            format: ImageFormat::Png,
+            png_level: 6,
+            jpeg_quality: 85,
         }
     }
 }
 
 /// Encode an image for saving or the clipboard. JPEG has no alpha, so
 /// transparent pixels are composited onto white first.
-pub fn encode(img: &RgbaImage, format: ImageFormat, jpeg_quality: u8) -> Result<Vec<u8>> {
+pub fn encode(img: &RgbaImage, opts: &EncodeOptions) -> Result<Vec<u8>> {
     let mut buf = Vec::new();
-    match format {
+    match opts.format {
         ImageFormat::Png => {
-            PngEncoder::new(&mut buf).write_image(
+            PngEncoder::new_with_quality(
+                &mut buf,
+                CompressionType::Level(opts.png_level.clamp(1, 9)),
+                PngFilter::Adaptive,
+            )
+            .write_image(
                 img.as_raw(),
                 img.width(),
                 img.height(),
@@ -35,11 +63,19 @@ pub fn encode(img: &RgbaImage, format: ImageFormat, jpeg_quality: u8) -> Result<
         }
         ImageFormat::Jpeg => {
             let rgb = flatten_on_white(img);
-            JpegEncoder::new_with_quality(&mut buf, jpeg_quality.clamp(1, 100)).write_image(
+            JpegEncoder::new_with_quality(&mut buf, opts.jpeg_quality.clamp(1, 100)).write_image(
                 rgb.as_raw(),
                 rgb.width(),
                 rgb.height(),
                 ExtendedColorType::Rgb8,
+            )?;
+        }
+        ImageFormat::Webp => {
+            WebPEncoder::new_lossless(&mut buf).write_image(
+                img.as_raw(),
+                img.width(),
+                img.height(),
+                ExtendedColorType::Rgba8,
             )?;
         }
     }
@@ -77,7 +113,7 @@ mod tests {
     fn png_round_trip_is_lossless() {
         let mut img = RgbaImage::from_pixel(3, 2, Rgba([10, 20, 30, 255]));
         img.put_pixel(1, 1, Rgba([0, 0, 0, 0]));
-        let bytes = encode(&img, ImageFormat::Png, 90).unwrap();
+        let bytes = encode(&img, &EncodeOptions::default()).unwrap();
         let back = image::load_from_memory(&bytes).unwrap().to_rgba8();
         assert_eq!(back, img);
     }
@@ -85,7 +121,7 @@ mod tests {
     #[test]
     fn jpeg_flattens_transparency_onto_white() {
         let img = RgbaImage::from_pixel(8, 8, Rgba([0, 0, 0, 0]));
-        let bytes = encode(&img, ImageFormat::Jpeg, 90).unwrap();
+        let bytes = encode(&img, &opts(ImageFormat::Jpeg)).unwrap();
         let back = image::load_from_memory(&bytes).unwrap().to_rgb8();
         assert_eq!(back.dimensions(), (8, 8));
         assert!(back.get_pixel(4, 4).0.iter().all(|c| *c >= 250));
@@ -99,9 +135,81 @@ mod tests {
         assert_eq!(thumbnail(&small, 100).dimensions(), (40, 20));
     }
 
+    fn opts(format: ImageFormat) -> EncodeOptions {
+        EncodeOptions {
+            format,
+            ..EncodeOptions::default()
+        }
+    }
+
+    #[test]
+    fn webp_round_trip_is_lossless() {
+        let mut img = RgbaImage::from_pixel(5, 4, Rgba([10, 20, 30, 255]));
+        img.put_pixel(2, 1, Rgba([0, 0, 0, 0]));
+        img.put_pixel(3, 2, Rgba([200, 100, 50, 128]));
+        let bytes = encode(&img, &opts(ImageFormat::Webp)).unwrap();
+        let back = image::load_from_memory_with_format(&bytes, image::ImageFormat::WebP)
+            .unwrap()
+            .to_rgba8();
+        assert_eq!(back.get_pixel(0, 0), img.get_pixel(0, 0));
+        assert_eq!(back.get_pixel(2, 1).0[3], 0);
+        assert_eq!(back.get_pixel(3, 2), img.get_pixel(3, 2));
+        assert_eq!(back.dimensions(), img.dimensions());
+    }
+
+    fn gradient() -> RgbaImage {
+        RgbaImage::from_fn(512, 512, |x, y| {
+            let y = y / 8 * 8;
+            Rgba([(x / 2) as u8, (y / 2) as u8, ((x + y) % 251) as u8, 255])
+        })
+    }
+
+    #[test]
+    fn png_level_9_is_no_larger_than_level_1() {
+        let img = gradient();
+        let size = |level| {
+            let o = EncodeOptions {
+                png_level: level,
+                ..EncodeOptions::default()
+            };
+            encode(&img, &o).unwrap().len()
+        };
+        assert!(size(9) <= size(1));
+    }
+
+    #[test]
+    fn out_of_range_values_are_clamped() {
+        let img = gradient();
+        for level in [0, 20] {
+            let o = EncodeOptions {
+                png_level: level,
+                ..EncodeOptions::default()
+            };
+            let back = image::load_from_memory(&encode(&img, &o).unwrap())
+                .unwrap()
+                .to_rgba8();
+            assert_eq!(back, img);
+        }
+        let o = EncodeOptions {
+            format: ImageFormat::Jpeg,
+            jpeg_quality: 0,
+            ..EncodeOptions::default()
+        };
+        assert!(!encode(&img, &o).unwrap().is_empty());
+    }
+
     #[test]
     fn extensions() {
         assert_eq!(ImageFormat::Png.extension(), "png");
         assert_eq!(ImageFormat::Jpeg.extension(), "jpg");
+        assert_eq!(ImageFormat::Webp.extension(), "webp");
+    }
+
+    #[test]
+    fn webp_serde_name() {
+        assert_eq!(
+            serde_json::to_string(&ImageFormat::Webp).unwrap(),
+            "\"webp\""
+        );
     }
 }

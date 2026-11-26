@@ -1,8 +1,8 @@
-use crate::compose::{GapFill, MultiLayout};
+use crate::compose::{GapFill, MultiLayout, OutputResolution};
 use crate::error::Result;
 use crate::filename::DEFAULT_PATTERN;
 use crate::hotkeys::{ALLOWED_DELAYS, AfterCapture, HotkeyAction, HotkeyBinding, default_bindings};
-use crate::output::ImageFormat;
+use crate::output::{EncodeOptions, ImageFormat};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
@@ -80,7 +80,20 @@ pub struct OutputSettings {
     pub save_folder: Option<PathBuf>,
     pub filename_pattern: String,
     pub format: ImageFormat,
+    /// PNG compression level 1 (fastest) ..= 9 (smallest).
+    pub png_level: u8,
     pub jpeg_quality: u8,
+    pub resolution: OutputResolution,
+}
+
+impl OutputSettings {
+    pub fn encode_options(&self) -> EncodeOptions {
+        EncodeOptions {
+            format: self.format,
+            png_level: self.png_level,
+            jpeg_quality: self.jpeg_quality,
+        }
+    }
 }
 
 impl Default for OutputSettings {
@@ -92,7 +105,9 @@ impl Default for OutputSettings {
             save_folder: None,
             filename_pattern: DEFAULT_PATTERN.into(),
             format: ImageFormat::Png,
-            jpeg_quality: 90,
+            png_level: 6,
+            jpeg_quality: 85,
+            resolution: OutputResolution::Native,
         }
     }
 }
@@ -177,6 +192,7 @@ impl Settings {
                 b.delay_secs = 0;
             }
         }
+        self.output.png_level = self.output.png_level.clamp(1, 9);
         self.output.jpeg_quality = self.output.jpeg_quality.clamp(1, 100);
         self.capture.magnifier_zoom = self.capture.magnifier_zoom.clamp(2, 32);
         self.version = SETTINGS_VERSION;
@@ -311,7 +327,10 @@ mod tests {
         assert_eq!(s.capture.multi_layout, MultiLayout::KeepPositions);
         assert_eq!(s.capture.stack_padding, 8);
         assert_eq!(s.output.filename_pattern, "{app}_{stamp}_{rand}");
-        assert_eq!(s.output.jpeg_quality, 90);
+        assert_eq!(s.output.jpeg_quality, 85);
+        assert_eq!(s.output.png_level, 6);
+        assert_eq!(s.output.resolution, OutputResolution::Native);
+        assert_eq!(s.output.encode_options(), EncodeOptions::default());
         assert_eq!(s.history.max_age_days, Some(30));
         assert_eq!(s.history.max_size_mb, Some(2048));
         assert_eq!(s.hotkeys.len(), HotkeyAction::ALL.len());
@@ -402,6 +421,22 @@ mod tests {
     }
 
     #[test]
+    fn old_output_section_gets_new_defaults() {
+        let (_d, st) = store();
+        fs::create_dir_all(st.path().parent().unwrap()).unwrap();
+        fs::write(
+            st.path(),
+            r#"{"output":{"format":"jpeg","jpeg_quality":70}}"#,
+        )
+        .unwrap();
+        let s = st.load().unwrap().settings;
+        assert_eq!(s.output.format, ImageFormat::Jpeg);
+        assert_eq!(s.output.jpeg_quality, 70);
+        assert_eq!(s.output.png_level, 6);
+        assert_eq!(s.output.resolution, OutputResolution::Native);
+    }
+
+    #[test]
     fn partial_file_fills_defaults_and_all_hotkeys() {
         let (_d, st) = store();
         fs::create_dir_all(st.path().parent().unwrap()).unwrap();
@@ -433,6 +468,7 @@ mod tests {
         s.hotkeys.push(dup);
         s.hotkeys[1].delay_secs = 7;
         s.output.jpeg_quality = 0;
+        s.output.png_level = 99;
         s.capture.magnifier_zoom = 200;
         s.normalize();
         assert_eq!(s.hotkeys.len(), HotkeyAction::ALL.len());
@@ -445,6 +481,10 @@ mod tests {
         );
         assert_eq!(s.hotkeys[1].delay_secs, 0);
         assert_eq!(s.output.jpeg_quality, 1);
+        assert_eq!(s.output.png_level, 9);
+        s.output.png_level = 0;
+        s.normalize();
+        assert_eq!(s.output.png_level, 1);
         assert_eq!(s.capture.magnifier_zoom, 32);
     }
 
