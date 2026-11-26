@@ -139,7 +139,9 @@
       <span>{t('settings.history.usage', { count: stats.count, size: formatBytes(stats.bytes) })}</span>
     {/if}
     <div class="inline">
-      <button onclick={() => void api.openHistory()}>{t('settings.history.open')}</button>
+      {#if api.HISTORY_WINDOW_READY}
+        <button onclick={() => void api.openHistory()}>{t('settings.history.open')}</button>
+      {/if}
       <button onclick={() => (confirmClear = true)}>{t('settings.history.clearAll')}</button>
     </div>
   </div>

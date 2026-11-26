@@ -1,6 +1,7 @@
 //! Tray icon and menu.
 
 use crate::actions;
+use crate::history_view::HISTORY_WINDOW_READY;
 use crate::settings_view;
 use snapjaw_core::hotkeys::HotkeyAction;
 use tauri::AppHandle;
@@ -52,7 +53,11 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         menu.append(&MenuItem::with_id(app, id, text, true, None::<&str>)?)?;
     }
     menu.append(&PredefinedMenuItem::separator(app)?)?;
-    for (id, text, _) in WINDOWS {
+    for (id, text, action) in WINDOWS {
+        // Open History stays out of the menu until the History window exists.
+        if action == HotkeyAction::OpenHistory && !HISTORY_WINDOW_READY {
+            continue;
+        }
         menu.append(&MenuItem::with_id(app, id, text, true, None::<&str>)?)?;
     }
     menu.append(&MenuItem::with_id(

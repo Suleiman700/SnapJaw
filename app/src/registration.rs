@@ -1,5 +1,6 @@
 //! Which hotkeys the shell registers, and how each one fared.
 
+use crate::history_view::HISTORY_WINDOW_READY;
 use serde::Serialize;
 use snapjaw_core::hotkeys::{Accelerator, ConflictKind, HotkeyAction, Platform, find_conflicts};
 use snapjaw_core::settings::Settings;
@@ -8,15 +9,16 @@ use std::collections::BTreeMap;
 /// Actions this build can run. Phase 2 (OCR, pin, colour picker, ruler) and phase 3
 /// (scrolling) add theirs here.
 pub fn implemented(action: HotkeyAction) -> bool {
-    matches!(
-        action,
+    match action {
         HotkeyAction::CaptureRegion
-            | HotkeyAction::CaptureWindow
-            | HotkeyAction::CaptureScreen
-            | HotkeyAction::CaptureAllScreens
-            | HotkeyAction::OpenLast
-            | HotkeyAction::OpenHistory
-    )
+        | HotkeyAction::CaptureWindow
+        | HotkeyAction::CaptureScreen
+        | HotkeyAction::CaptureAllScreens
+        | HotkeyAction::OpenLast => true,
+        // Until the History window exists the hotkey reports "Coming in a later version".
+        HotkeyAction::OpenHistory => HISTORY_WINDOW_READY,
+        _ => false,
+    }
 }
 
 /// Per-action result shown by the settings UI (plan 1c).
@@ -83,16 +85,21 @@ mod tests {
     #[test]
     fn defaults_register_the_capture_modes_and_history() {
         let (reg, status) = plan(&Settings::default(), Platform::Other);
-        assert_eq!(
-            reg,
-            vec![
-                (HotkeyAction::CaptureRegion, "Alt+Shift+1".to_string()),
-                (HotkeyAction::CaptureWindow, "Alt+Shift+2".to_string()),
-                (HotkeyAction::CaptureScreen, "Alt+Shift+3".to_string()),
-                (HotkeyAction::CaptureAllScreens, "Alt+Shift+4".to_string()),
-                (HotkeyAction::OpenHistory, "Alt+Shift+H".to_string()),
-            ]
-        );
+        let mut expected = vec![
+            (HotkeyAction::CaptureRegion, "Alt+Shift+1".to_string()),
+            (HotkeyAction::CaptureWindow, "Alt+Shift+2".to_string()),
+            (HotkeyAction::CaptureScreen, "Alt+Shift+3".to_string()),
+            (HotkeyAction::CaptureAllScreens, "Alt+Shift+4".to_string()),
+        ];
+        if HISTORY_WINDOW_READY {
+            expected.push((HotkeyAction::OpenHistory, "Alt+Shift+H".to_string()));
+        } else {
+            assert_eq!(
+                status[&HotkeyAction::OpenHistory],
+                HotkeyStatus::NotAvailable
+            );
+        }
+        assert_eq!(reg, expected);
         assert_eq!(status[&HotkeyAction::Ocr], HotkeyStatus::Unbound);
     }
 

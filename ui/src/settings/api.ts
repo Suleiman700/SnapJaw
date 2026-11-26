@@ -5,6 +5,10 @@ import type { HotkeyIssue, HotkeyStatus } from './hotkeys';
 
 export type { HistoryStats };
 
+/** The History window is deferred. Mirrors `HISTORY_WINDOW_READY` in
+ *  `app/src/history_view.rs`; set both to `true` when it lands. */
+export const HISTORY_WINDOW_READY = false;
+
 export interface LocationInfo {
   path: string;
   isDefault: boolean;

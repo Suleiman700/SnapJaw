@@ -100,6 +100,12 @@ pub struct HistoryStatsView {
     pub max_bytes: Option<u64>,
 }
 
+/// The History window (plan 1c-ii Tasks 3-4) is deferred. While `false`, the tray
+/// item is hidden and the Open History hotkey is not registered (`NotAvailable`).
+/// Set to `true` (and `HISTORY_WINDOW_READY` in `ui/src/settings/api.ts`) when
+/// `history.html` lands.
+pub const HISTORY_WINDOW_READY: bool = false;
+
 /// Open (or focus) the history window.
 pub fn open_window(app: &AppHandle) {
     if let Err(e) = windows::open(app, windows::HISTORY_LABEL, &windows::HISTORY) {
