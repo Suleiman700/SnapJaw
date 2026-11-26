@@ -1,14 +1,20 @@
 use crate::compose::{GapFill, MultiLayout, OutputResolution};
 use crate::error::Result;
 use crate::filename::DEFAULT_PATTERN;
-use crate::hotkeys::{ALLOWED_DELAYS, AfterCapture, HotkeyAction, HotkeyBinding, default_bindings};
+use crate::hotkeys::{
+    ALLOWED_DELAYS, Accelerator, AfterCapture, HotkeyAction, HotkeyBinding, default_bindings,
+};
 use crate::output::{EncodeOptions, ImageFormat};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub const SETTINGS_VERSION: u32 = 1;
+/// Largest gap between stacked multi-capture areas, in pixels.
+pub const MAX_STACK_PADDING: u32 = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -116,6 +122,8 @@ impl Default for OutputSettings {
 #[serde(default)]
 pub struct HistorySettings {
     pub enabled: bool,
+    /// History root folder. `None` = the private app-data folder.
+    pub location: Option<PathBuf>,
     pub max_age_days: Option<u32>,
     pub max_size_mb: Option<u64>,
 }
@@ -124,6 +132,7 @@ impl Default for HistorySettings {
     fn default() -> Self {
         Self {
             enabled: true,
+            location: None,
             max_age_days: Some(30),
             max_size_mb: Some(2048),
         }
@@ -176,8 +185,9 @@ impl Settings {
     }
 
     /// Repair values from a loaded file: one binding per action (first wins),
-    /// missing actions get defaults, invalid delays reset to 0, numeric ranges
-    /// clamped, version bumped.
+    /// missing actions get defaults, invalid delays reset to 0, unparsable
+    /// accelerators unbound, numeric ranges clamped, a blank filename pattern
+    /// reset to the default, version bumped.
     pub fn normalize(&mut self) {
         let mut seen = HashSet::new();
         self.hotkeys.retain(|b| seen.insert(b.action));
@@ -191,6 +201,18 @@ impl Settings {
             if !ALLOWED_DELAYS.contains(&b.delay_secs) {
                 b.delay_secs = 0;
             }
+            if b.accelerator
+                .as_deref()
+                .is_some_and(|a| Accelerator::parse(a).is_err())
+            {
+                // Never log the accelerator text itself; the action name is enough.
+                tracing::warn!(action = ?b.action, "invalid hotkey in settings; unbound");
+                b.accelerator = None;
+            }
+        }
+        self.capture.stack_padding = self.capture.stack_padding.min(MAX_STACK_PADDING);
+        if self.output.filename_pattern.trim().is_empty() {
+            self.output.filename_pattern = DEFAULT_PATTERN.into();
         }
         self.output.png_level = self.output.png_level.clamp(1, 9);
         self.output.jpeg_quality = self.output.jpeg_quality.clamp(1, 100);
@@ -248,10 +270,11 @@ impl SettingsStore {
                 let file_version = settings.version;
                 let mut newer_version = None;
                 if file_version > SETTINGS_VERSION {
-                    fs::copy(
-                        &self.path,
-                        with_suffix(&self.path, &format!(".v{file_version}.bak")),
-                    )?;
+                    let copy = with_suffix(&self.path, &format!(".v{file_version}.bak"));
+                    if let Err(e) = fs::copy(&self.path, copy) {
+                        // Not fatal: the original stays in place until the next save.
+                        tracing::warn!(kind = ?e.kind(), "could not keep a copy of the newer settings file");
+                    }
                     tracing::warn!(file_version, "settings file was written by a newer version");
                     newer_version = Some(file_version);
                 } else if file_version < SETTINGS_VERSION {
@@ -272,7 +295,10 @@ impl SettingsStore {
                     category = %format!("{:?}", err.classify()),
                     "settings file is corrupt; backing it up and using defaults"
                 );
-                fs::rename(&self.path, self.backup_path())?;
+                if let Err(e) = rename_with_retry(&self.path, &self.backup_path()) {
+                    // Not fatal: defaults still load; the next save replaces the file.
+                    tracing::warn!(kind = ?e.kind(), "could not back up the corrupt settings file");
+                }
                 Ok(Loaded {
                     settings: Settings::default(),
                     recovered_from_corrupt: true,
@@ -282,17 +308,54 @@ impl SettingsStore {
         }
     }
 
-    /// Write to a temp file, then rename over the real one.
+    /// Write to a temp file, flush it to disk, then rename over the real one, so a
+    /// crash or power loss leaves either the old or the new file, never a torn one.
     pub fn save(&self, settings: &Settings) -> Result<()> {
         if let Some(dir) = self.path.parent() {
             fs::create_dir_all(dir)?;
         }
         let tmp = with_suffix(&self.path, ".tmp");
-        fs::write(&tmp, serde_json::to_vec_pretty(settings)?)?;
-        fs::rename(&tmp, &self.path)?;
+        {
+            let mut file = fs::File::create(&tmp)?;
+            file.write_all(&serde_json::to_vec_pretty(settings)?)?;
+            file.sync_all()?;
+        }
+        rename_with_retry(&tmp, &self.path)?;
+        sync_parent_dir(&self.path);
         Ok(())
     }
 }
+
+/// Windows refuses a rename while another process (antivirus, search indexer) has
+/// the file open. Retry briefly on those errors only.
+fn rename_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut attempt = 0;
+    loop {
+        match fs::rename(from, to) {
+            Err(e) if attempt < 5 && is_transient_lock(&e) => {
+                attempt += 1;
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            other => return other,
+        }
+    }
+}
+
+/// ERROR_ACCESS_DENIED (5), ERROR_SHARING_VIOLATION (32), ERROR_LOCK_VIOLATION (33).
+fn is_transient_lock(e: &std::io::Error) -> bool {
+    cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33))
+}
+
+/// Makes the rename itself durable. Best effort: some file systems refuse it.
+#[cfg(unix)]
+fn sync_parent_dir(path: &Path) {
+    if let Some(Ok(dir)) = path.parent().map(fs::File::open) {
+        let _ = dir.sync_all();
+    }
+}
+
+#[cfg(not(unix))]
+fn sync_parent_dir(_path: &Path) {}
 
 /// Upgrades a settings document written by an older version (`from < SETTINGS_VERSION`).
 /// Currently a no-op: version 1 is the first version. Future versions add steps such as
@@ -333,7 +396,61 @@ mod tests {
         assert_eq!(s.output.encode_options(), EncodeOptions::default());
         assert_eq!(s.history.max_age_days, Some(30));
         assert_eq!(s.history.max_size_mb, Some(2048));
+        assert_eq!(s.history.location, None);
         assert_eq!(s.hotkeys.len(), HotkeyAction::ALL.len());
+    }
+
+    #[test]
+    fn history_location_round_trips() {
+        let (_d, st) = store();
+        let mut s = Settings::default();
+        s.history.location = Some(PathBuf::from("/data/shots"));
+        st.save(&s).unwrap();
+        assert_eq!(
+            st.load().unwrap().settings.history.location,
+            Some(PathBuf::from("/data/shots"))
+        );
+    }
+
+    #[test]
+    fn normalize_unbinds_invalid_accelerators_and_fixes_pattern_and_padding() {
+        let mut s = Settings::default();
+        s.hotkeys[0].accelerator = Some("Ctrl+Nope".into());
+        s.capture.stack_padding = 100_000;
+        s.output.filename_pattern = "   ".into();
+        s.normalize();
+        assert_eq!(s.hotkeys[0].accelerator, None);
+        assert_eq!(s.capture.stack_padding, MAX_STACK_PADDING);
+        assert_eq!(s.output.filename_pattern, DEFAULT_PATTERN);
+        assert_eq!(
+            s.binding(HotkeyAction::CaptureWindow)
+                .unwrap()
+                .accelerator
+                .as_deref(),
+            Some("Alt+Shift+2")
+        );
+    }
+
+    #[test]
+    fn failed_corrupt_backup_still_loads_defaults() {
+        let (_d, st) = store();
+        fs::create_dir_all(st.path().parent().unwrap()).unwrap();
+        fs::write(st.path(), "{ not json").unwrap();
+        // A non-empty directory where the backup should go makes the rename fail.
+        fs::create_dir_all(st.backup_path().join("blocker")).unwrap();
+        let loaded = st.load().unwrap();
+        assert!(loaded.recovered_from_corrupt);
+        assert_eq!(loaded.settings, Settings::default());
+    }
+
+    #[test]
+    fn failed_newer_version_copy_still_loads() {
+        let (_d, st) = store();
+        fs::create_dir_all(st.path().parent().unwrap()).unwrap();
+        fs::write(st.path(), r#"{"version":2}"#).unwrap();
+        fs::create_dir_all(with_suffix(st.path(), ".v2.bak").join("blocker")).unwrap();
+        let loaded = st.load().unwrap();
+        assert_eq!(loaded.newer_version, Some(2));
     }
 
     #[test]
