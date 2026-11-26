@@ -10,6 +10,7 @@ pub mod history;
 pub mod hotkeys;
 pub mod mode;
 pub mod output;
+pub mod scroll_pace;
 pub mod settings;
 pub mod stitch;
 

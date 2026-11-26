@@ -160,6 +160,15 @@ pub fn window_at(windows: &[WindowInfo], x: i32, y: i32) -> Option<&WindowInfo> 
     windows.iter().find(|w| w.bounds.contains_point(x, y))
 }
 
+/// Offset of `area` inside `monitor` (both desktop units), or `None` when `area`
+/// is empty or not completely inside.
+pub fn offset_in(area: Rect, monitor: Rect) -> Option<(u32, u32)> {
+    if area.is_empty() || area.intersect(&monitor) != Some(area) {
+        return None;
+    }
+    Some(((area.x - monitor.x) as u32, (area.y - monitor.y) as u32))
+}
+
 /// Real OS capture through the `xcap` crate.
 ///
 /// Monitor and window bounds are reported in the units xcap uses: logical points on
@@ -169,6 +178,26 @@ pub struct XcapSource;
 
 fn cap_err(e: xcap::XCapError) -> Error {
     Error::Capture(e.to_string())
+}
+
+impl XcapSource {
+    /// Grab `area` (desktop units, inside one monitor) at that monitor's native
+    /// resolution. Scrolling capture grabs the same area after every step.
+    pub fn grab_area(&self, area: Rect) -> Result<RgbaImage> {
+        let cx = area.x + (area.width / 2) as i32;
+        let cy = area.y + (area.height / 2) as i32;
+        let monitor = xcap::Monitor::from_point(cx, cy).map_err(cap_err)?;
+        let bounds = Rect::new(
+            monitor.x().map_err(cap_err)?,
+            monitor.y().map_err(cap_err)?,
+            monitor.width().map_err(cap_err)?,
+            monitor.height().map_err(cap_err)?,
+        );
+        let (x, y) = offset_in(area, bounds).ok_or(Error::OutsideScreens)?;
+        monitor
+            .capture_region(x, y, area.width, area.height)
+            .map_err(cap_err)
+    }
 }
 
 impl ScreenSource for XcapSource {
@@ -345,6 +374,18 @@ mod tests {
             3,
             "all monitors captured at the same time"
         );
+    }
+
+    #[test]
+    fn offset_in_needs_the_whole_area_on_the_monitor() {
+        let monitor = Rect::new(-1440, 0, 1440, 900);
+        assert_eq!(
+            offset_in(Rect::new(-1400, 100, 200, 300), monitor),
+            Some((40, 100))
+        );
+        assert_eq!(offset_in(monitor, monitor), Some((0, 0)));
+        assert_eq!(offset_in(Rect::new(-100, 0, 200, 300), monitor), None);
+        assert_eq!(offset_in(Rect::new(-1400, 100, 0, 300), monitor), None);
     }
 
     #[test]
