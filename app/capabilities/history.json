@@ -1,0 +1,19 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "history",
+  "description": "History window: list, stats, star, delete, clear, open and copy captures; copy flattened edits; settings for theme.",
+  "windows": ["history"],
+  "permissions": [
+    "core:event:default",
+    "allow-get-settings",
+    "allow-history-list",
+    "allow-history-stats",
+    "allow-history-set-starred",
+    "allow-history-delete",
+    "allow-history-clear",
+    "allow-history-open",
+    "allow-history-copy",
+    "allow-history-annotations",
+    "allow-copy-png"
+  ]
+}

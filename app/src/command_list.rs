@@ -23,4 +23,12 @@ pub const COMMANDS: &[&str] = &[
     "preview_init",
     "preview_open",
     "preview_dismiss",
+    "history_list",
+    "history_stats",
+    "history_set_starred",
+    "history_delete",
+    "history_clear",
+    "history_open",
+    "history_copy",
+    "history_annotations",
 ];

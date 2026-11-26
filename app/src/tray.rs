@@ -1,6 +1,6 @@
 //! Tray icon and menu.
 
-use crate::flow;
+use crate::actions;
 use snapjaw_core::hotkeys::HotkeyAction;
 use tauri::AppHandle;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -8,7 +8,7 @@ use tauri::tray::TrayIconBuilder;
 
 pub const TRAY_ID: &str = "main";
 
-const ITEMS: [(&str, &str, HotkeyAction); 4] = [
+const CAPTURES: [(&str, &str, HotkeyAction); 4] = [
     (
         "capture_region",
         "Capture Region",
@@ -31,14 +31,27 @@ const ITEMS: [(&str, &str, HotkeyAction); 4] = [
     ),
 ];
 
-/// Menu item id → capture action.
+const WINDOWS: [(&str, &str, HotkeyAction); 2] = [
+    ("open_history", "Open History…", HotkeyAction::OpenHistory),
+    ("open_last", "Open Last Capture", HotkeyAction::OpenLast),
+];
+
+/// Menu item id → action.
 pub fn action_for(id: &str) -> Option<HotkeyAction> {
-    ITEMS.iter().find(|(i, _, _)| *i == id).map(|(_, _, a)| *a)
+    CAPTURES
+        .iter()
+        .chain(WINDOWS.iter())
+        .find(|(i, _, _)| *i == id)
+        .map(|(_, _, a)| *a)
 }
 
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let menu = Menu::new(app)?;
-    for (id, text, _) in ITEMS {
+    for (id, text, _) in CAPTURES {
+        menu.append(&MenuItem::with_id(app, id, text, true, None::<&str>)?)?;
+    }
+    menu.append(&PredefinedMenuItem::separator(app)?)?;
+    for (id, text, _) in WINDOWS {
         menu.append(&MenuItem::with_id(app, id, text, true, None::<&str>)?)?;
     }
     menu.append(&PredefinedMenuItem::separator(app)?)?;
@@ -57,7 +70,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
             "quit" => app.exit(0),
             id => {
                 if let Some(action) = action_for(id) {
-                    flow::trigger(app, action);
+                    actions::run(app, action);
                 }
             }
         });
@@ -91,6 +104,8 @@ mod tests {
             action_for("capture_all"),
             Some(HotkeyAction::CaptureAllScreens)
         );
+        assert_eq!(action_for("open_history"), Some(HotkeyAction::OpenHistory));
+        assert_eq!(action_for("open_last"), Some(HotkeyAction::OpenLast));
         assert_eq!(action_for("quit"), None);
     }
 }

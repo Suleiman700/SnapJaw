@@ -14,6 +14,7 @@ pub mod docs;
 pub mod editor;
 pub mod flow;
 pub mod frames;
+pub mod history_view;
 pub mod logging;
 pub mod media;
 pub mod ocr;
@@ -87,6 +88,14 @@ pub fn run() {
             preview::preview_init,
             preview::preview_open,
             preview::preview_dismiss,
+            history_view::history_list,
+            history_view::history_stats,
+            history_view::history_set_starred,
+            history_view::history_delete,
+            history_view::history_clear,
+            history_view::history_open,
+            history_view::history_copy,
+            history_view::history_annotations,
             clip::copy_png,
             clip::copy_text,
             ocr::ocr_status,

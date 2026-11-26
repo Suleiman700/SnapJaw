@@ -5,8 +5,8 @@ use snapjaw_core::hotkeys::{Accelerator, ConflictKind, HotkeyAction, Platform, f
 use snapjaw_core::settings::Settings;
 use std::collections::BTreeMap;
 
-/// Actions this build can run. Phase 2 (OCR, pin, colour picker, ruler) and the
-/// history window (1c-ii) add theirs here.
+/// Actions this build can run. Phase 2 (OCR, pin, colour picker, ruler) and phase 3
+/// (scrolling) add theirs here.
 pub fn implemented(action: HotkeyAction) -> bool {
     matches!(
         action,
@@ -15,6 +15,7 @@ pub fn implemented(action: HotkeyAction) -> bool {
             | HotkeyAction::CaptureScreen
             | HotkeyAction::CaptureAllScreens
             | HotkeyAction::OpenLast
+            | HotkeyAction::OpenHistory
     )
 }
 
@@ -80,7 +81,7 @@ mod tests {
     use snapjaw_core::hotkeys::HotkeyBinding;
 
     #[test]
-    fn defaults_register_the_four_capture_modes() {
+    fn defaults_register_the_capture_modes_and_history() {
         let (reg, status) = plan(&Settings::default(), Platform::Other);
         assert_eq!(
             reg,
@@ -89,13 +90,24 @@ mod tests {
                 (HotkeyAction::CaptureWindow, "Alt+Shift+2".to_string()),
                 (HotkeyAction::CaptureScreen, "Alt+Shift+3".to_string()),
                 (HotkeyAction::CaptureAllScreens, "Alt+Shift+4".to_string()),
+                (HotkeyAction::OpenHistory, "Alt+Shift+H".to_string()),
             ]
         );
-        assert_eq!(
-            status[&HotkeyAction::OpenHistory],
-            HotkeyStatus::NotAvailable
-        );
         assert_eq!(status[&HotkeyAction::Ocr], HotkeyStatus::Unbound);
+    }
+
+    #[test]
+    fn phase_two_actions_are_not_available_yet() {
+        let s = Settings {
+            hotkeys: vec![HotkeyBinding::new(
+                HotkeyAction::PinLast,
+                Some("Alt+Shift+P"),
+            )],
+            ..Settings::default()
+        };
+        let (reg, status) = plan(&s, Platform::Other);
+        assert!(reg.is_empty());
+        assert_eq!(status[&HotkeyAction::PinLast], HotkeyStatus::NotAvailable);
     }
 
     #[test]
