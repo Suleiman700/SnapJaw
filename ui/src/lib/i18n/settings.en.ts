@@ -22,7 +22,7 @@ export const settings = {
   'settings.general.logsHint': 'The log never contains screenshots, recognized text, notes, app names or file names.',
   'settings.capture.freeze': 'Freeze the screen while selecting',
   'settings.capture.pauseMedia': 'Also pause media while capturing (coming in a later version)',
-  'settings.capture.multi': 'Multi-capture: Shift+drag adds areas, Enter finishes',
+  'settings.capture.multi': 'Multi-capture: drag to add areas, Enter captures, Esc cancels',
   'settings.capture.gapFill': 'Fill between areas',
   'settings.capture.gap.black': 'Black',
   'settings.capture.gap.transparent': 'Transparent',

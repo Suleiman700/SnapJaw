@@ -43,7 +43,7 @@ Cloud upload, accounts, telemetry, screen video recording, auto-update, App Stor
 | Scrolling | No freeze (needs a live screen); phase 3. |
 
 5. **Multi-capture** (Settings toggle, default off):
-   - Shift+drag adds more areas. Clicking an existing area removes it. Enter finishes.
+   - Every drag adds an area (no modifier needed; owner decision 2026-11-26). Clicking an existing area removes it. Enter captures, Esc cancels.
    - **Layout:**
      - *Keep positions* (default): output is the bounding box of all areas, and gaps are filled black, transparent or white per Settings.
      - *Stack*: areas are packed vertically or in a grid, with no gaps beyond a configurable padding.

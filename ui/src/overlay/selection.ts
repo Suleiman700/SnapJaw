@@ -1,6 +1,6 @@
 // Region selection state. Plain drag: select one area and finish on release.
-// With multi-capture on: Shift+drag adds an area and keeps going, a click on an
-// area removes it, a plain drag adds its area and finishes, Enter finishes.
+// With multi-capture on (owner decision 2026-11-26): every drag adds an area and
+// selection continues; a click on an area removes it; Enter captures, Esc cancels.
 
 import { contains, rectFromPoints, type Point } from './coords';
 import type { Rect } from './types';
@@ -20,8 +20,8 @@ export function initial(multi: boolean): RegionState {
   return { multi, areas: [], drag: null };
 }
 
-export function press(s: RegionState, p: Point, shift: boolean): RegionState {
-  return { ...s, drag: { from: p, to: p, additive: s.multi && shift } };
+export function press(s: RegionState, p: Point, _shift = false): RegionState {
+  return { ...s, drag: { from: p, to: p, additive: s.multi } };
 }
 
 export function move(s: RegionState, p: Point): RegionState {

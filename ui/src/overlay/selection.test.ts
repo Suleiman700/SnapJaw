@@ -21,22 +21,24 @@ describe('single selection', () => {
 });
 
 describe('multi-capture', () => {
-  it('shift adds, plain drag adds and finishes', () => {
+  it('every drag adds an area and nothing finishes until Enter', () => {
     let s = initial(true);
-    let step = release(move(press(s, p(0, 0), true), p(10, 10)));
+    let step = release(move(press(s, p(0, 0), false), p(10, 10)));
     expect(step.done).toBeNull();
     s = step.state;
     step = release(move(press(s, p(20, 0), true), p(30, 10)));
+    expect(step.done).toBeNull();
     s = step.state;
-    expect(s.areas).toHaveLength(2);
     step = release(move(press(s, p(40, 0), false), p(50, 10)));
-    expect(step.done).toHaveLength(3);
+    expect(step.done).toBeNull();
+    expect(step.state.areas).toHaveLength(3);
+    expect(confirm(step.state)).toHaveLength(3);
   });
 
   it('click removes an area and Enter finishes', () => {
     let s = initial(true);
-    s = release(move(press(s, p(0, 0), true), p(10, 10))).state;
-    s = release(move(press(s, p(20, 0), true), p(30, 10))).state;
+    s = release(move(press(s, p(0, 0), false), p(10, 10))).state;
+    s = release(move(press(s, p(20, 0), false), p(30, 10))).state;
     s = release(press(s, p(5, 5), false)).state;
     expect(s.areas).toEqual([{ x: 20, y: 0, width: 10, height: 10 }]);
     expect(confirm(s)).toEqual([{ x: 20, y: 0, width: 10, height: 10 }]);
