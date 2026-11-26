@@ -2,7 +2,10 @@
 
 pub mod compose;
 pub mod error;
+pub mod filename;
 pub mod frames;
 pub mod geometry;
+pub mod mode;
+pub mod output;
 
 pub use error::{Error, Result};
