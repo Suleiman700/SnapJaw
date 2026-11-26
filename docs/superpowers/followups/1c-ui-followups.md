@@ -9,6 +9,7 @@
 - Pin window: set `AfterCaptureHandlers.pin` (`app/src/lib.rs`), enable the Pin buttons (editor toolbar, and history cards once History ships), add `PinLast` to `registration::implemented`.
 - Colour picker and ruler overlay modes; "Also pause media" (its Capture-tab checkbox stays disabled until then).
 - Translations: add `ui/src/lib/i18n/*.<lang>.ts`, extend `SUPPORTED`, enable the Language select; move Rust-side texts (toasts, native dialogs, window titles, tray menu, error strings) into a table.
+- Resolved in phase 2 (plan 2026-11-26-snapjaw-2-tools.md): OCR, pin window (editor button, PinLast, after-capture), colour picker, ruler, also pause media. The History window Pin button waits for the History window.
 
 ## Known limitations
 - Closing the settings window with unsaved changes discards them without asking.
