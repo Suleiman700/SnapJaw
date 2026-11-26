@@ -178,6 +178,11 @@ impl Accelerator {
             key = Some(parse_key(token).ok_or_else(|| err("unknown key"))?);
         }
         let key = key.ok_or_else(|| err("missing key"))?;
+        if modifiers.contains(&Modifier::CmdOrCtrl)
+            && (modifiers.contains(&Modifier::Ctrl) || modifiers.contains(&Modifier::Super))
+        {
+            return Err(err("CmdOrCtrl already means Ctrl or Cmd"));
+        }
         if modifiers.is_empty() && !is_function_key(&key) {
             return Err(err("needs a modifier"));
         }
@@ -250,35 +255,58 @@ fn is_function_key(key: &str) -> bool {
         .is_some_and(|n| (1..=24).contains(&n))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConflictKind {
+    /// Both bindings resolve to the same physical shortcut.
+    SameKey,
+    /// The same action is bound twice.
+    DuplicateAction,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Conflict {
     pub first: HotkeyAction,
     pub second: HotkeyAction,
-    pub accelerator: String,
+    pub kind: ConflictKind,
+    /// Canonical shortcut for `SameKey`; the first binding's shortcut, if any,
+    /// for `DuplicateAction`.
+    pub accelerator: Option<String>,
 }
 
-/// Pairs of bindings that resolve to the same physical shortcut on `platform`.
-/// Unbound and unparsable bindings are skipped (invalid ones are reported by the
-/// settings UI via `Accelerator::parse`).
+/// Every pair of bindings that clash on `platform`: same physical shortcut, or the
+/// same action listed twice. Unbound and unparsable bindings never clash on keys
+/// (invalid ones are reported by the settings UI via `Accelerator::parse`).
 pub fn find_conflicts(bindings: &[HotkeyBinding], platform: Platform) -> Vec<Conflict> {
-    let mut seen: Vec<(HotkeyAction, (BTreeSet<Modifier>, String))> = Vec::new();
+    let parsed: Vec<(HotkeyAction, Option<Accelerator>)> = bindings
+        .iter()
+        .map(|b| {
+            let acc = b
+                .accelerator
+                .as_deref()
+                .and_then(|raw| Accelerator::parse(raw).ok());
+            (b.action, acc)
+        })
+        .collect();
     let mut conflicts = Vec::new();
-    for binding in bindings {
-        let Some(raw) = &binding.accelerator else {
-            continue;
-        };
-        let Ok(acc) = Accelerator::parse(raw) else {
-            continue;
-        };
-        let signature = acc.resolved(platform);
-        if let Some((first, _)) = seen.iter().find(|(_, s)| *s == signature) {
+    for (i, (first, a)) in parsed.iter().enumerate() {
+        for (second, b) in &parsed[i + 1..] {
+            let same_key = match (a, b) {
+                (Some(a), Some(b)) => a.resolved(platform) == b.resolved(platform),
+                _ => false,
+            };
+            let kind = if same_key {
+                ConflictKind::SameKey
+            } else if first == second {
+                ConflictKind::DuplicateAction
+            } else {
+                continue;
+            };
             conflicts.push(Conflict {
                 first: *first,
-                second: binding.action,
-                accelerator: acc.to_canonical(),
+                second: *second,
+                kind,
+                accelerator: a.as_ref().map(Accelerator::to_canonical),
             });
-        } else {
-            seen.push((binding.action, signature));
         }
     }
     conflicts
@@ -358,6 +386,64 @@ mod tests {
             (other[0].first, other[0].second),
             (HotkeyAction::CaptureRegion, HotkeyAction::CaptureScreen)
         );
+    }
+
+    #[test]
+    fn every_pair_on_one_key_is_reported() {
+        let b = vec![
+            HotkeyBinding::new(HotkeyAction::CaptureRegion, Some("Alt+Shift+9")),
+            HotkeyBinding::new(HotkeyAction::CaptureWindow, Some("shift+alt+9")),
+            HotkeyBinding::new(HotkeyAction::CaptureScreen, Some("Option+Shift+9")),
+        ];
+        let pairs: Vec<_> = find_conflicts(&b, Platform::Other)
+            .iter()
+            .map(|c| (c.first, c.second, c.kind))
+            .collect();
+        use HotkeyAction::*;
+        assert_eq!(
+            pairs,
+            vec![
+                (CaptureRegion, CaptureWindow, ConflictKind::SameKey),
+                (CaptureRegion, CaptureScreen, ConflictKind::SameKey),
+                (CaptureWindow, CaptureScreen, ConflictKind::SameKey),
+            ]
+        );
+    }
+
+    #[test]
+    fn duplicate_action_is_reported_even_when_unbound() {
+        let b = vec![
+            HotkeyBinding::new(HotkeyAction::Ocr, None),
+            HotkeyBinding::new(HotkeyAction::Ocr, Some("Ctrl+O")),
+        ];
+        let c = find_conflicts(&b, Platform::Other);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].kind, ConflictKind::DuplicateAction);
+        assert_eq!(c[0].accelerator, None);
+    }
+
+    #[test]
+    fn cmd_or_ctrl_cannot_be_combined_with_ctrl_or_super() {
+        assert_eq!(
+            why("CmdOrCtrl+Ctrl+A"),
+            "CmdOrCtrl already means Ctrl or Cmd"
+        );
+        assert_eq!(
+            why("CmdOrCtrl+Cmd+A"),
+            "CmdOrCtrl already means Ctrl or Cmd"
+        );
+        assert!(Accelerator::parse("CmdOrCtrl+Alt+A").is_ok());
+    }
+
+    #[test]
+    fn alias_spellings_conflict_with_canonical_names() {
+        let b = vec![
+            HotkeyBinding::new(HotkeyAction::PinLast, Some("Option+Command+K")),
+            HotkeyBinding::new(HotkeyAction::OpenLast, Some("Alt+Super+K")),
+        ];
+        let c = find_conflicts(&b, Platform::MacOs);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].accelerator.as_deref(), Some("Alt+Super+K"));
     }
 
     #[test]
