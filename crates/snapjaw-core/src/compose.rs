@@ -57,6 +57,9 @@ pub fn crop(
 }
 
 /// Crop `area` at an explicit output `scale`. `area` must be non-empty.
+///
+/// Every edge is rounded on its own (`span`), so pieces from adjacent monitors
+/// share an edge at fractional scales instead of leaving a 1 px seam.
 pub(crate) fn crop_at(frames: &FrozenFrames, area: Rect, fill: GapFill, scale: f64) -> RgbaImage {
     let mut out = RgbaImage::from_pixel(
         to_px(area.width, scale),
@@ -72,22 +75,42 @@ pub(crate) fn crop_at(frames: &FrozenFrames, area: Rect, fill: GapFill, scale: f
             continue;
         }
         let fs = frame.scale();
-        let sx = offset_px(part.x - frame.bounds.x, fs).min(iw - 1);
-        let sy = offset_px(part.y - frame.bounds.y, fs).min(ih - 1);
-        let sw = to_px(part.width, fs).min(iw - sx);
-        let sh = to_px(part.height, fs).min(ih - sy);
+        let (sx, sw) = span(part.x - frame.bounds.x, part.width, fs);
+        let (sy, sh) = span(part.y - frame.bounds.y, part.height, fs);
+        let (sx, sy) = (sx.min(iw - 1), sy.min(ih - 1));
+        let (sw, sh) = (sw.min(iw - sx), sh.min(ih - sy));
         let src = imageops::crop_imm(&frame.image, sx, sy, sw, sh).to_image();
-        let (dw, dh) = (to_px(part.width, scale), to_px(part.height, scale));
+        let (dx, dw) = span(part.x - area.x, part.width, scale);
+        let (dy, dh) = span(part.y - area.y, part.height, scale);
         let piece = if (sw, sh) == (dw, dh) {
             src
         } else {
-            imageops::resize(&src, dw, dh, FilterType::Lanczos3)
+            imageops::resize(&src, dw, dh, resize_filter(scale / fs))
         };
-        let dx = offset_px(part.x - area.x, scale);
-        let dy = offset_px(part.y - area.y, scale);
         imageops::replace(&mut out, &piece, i64::from(dx), i64::from(dy));
     }
     out
+}
+
+/// Pixel span `(start, len)` of the desktop span `[offset, offset + len)` at `scale`.
+/// Both edges are rounded, so adjacent spans meet exactly. `len` is at least 1.
+pub(crate) fn span(offset: i32, len: u32, scale: f64) -> (u32, u32) {
+    let start = (f64::from(offset) * scale).round().max(0.0) as u32;
+    let end = ((f64::from(offset) + f64::from(len)) * scale)
+        .round()
+        .max(0.0) as u32;
+    (start, end.saturating_sub(start).max(1))
+}
+
+/// Whole-number upscales (1x → 2x) repeat pixels, which keeps text and UI edges
+/// crisp; any other ratio (including downscales) uses Lanczos3.
+fn resize_filter(ratio: f64) -> FilterType {
+    let whole = ratio.round();
+    if whole >= 1.0 && (ratio - whole).abs() < 1e-9 {
+        FilterType::Nearest
+    } else {
+        FilterType::Lanczos3
+    }
 }
 
 /// Desktop length → pixel length at `scale` (at least 1 px).
@@ -415,6 +438,88 @@ mod tests {
         assert_eq!(*out.get_pixel(31, 10), BLUE);
         assert_eq!(*out.get_pixel(30, 9), BLUE);
         assert_eq!(*out.get_pixel(30, 11), BLUE);
+    }
+
+    #[test]
+    fn integer_upscale_repeats_pixels_exactly() {
+        // 1x monitor with a checkerboard; a 2x monitor next to it makes Native 2.0.
+        let mut m1 = mon(1, Rect::new(0, 0, 4, 4), 1, RED);
+        for (x, y, p) in m1.image.enumerate_pixels_mut() {
+            if (x + y) % 2 == 0 {
+                *p = BLUE;
+            }
+        }
+        let frames = FrozenFrames {
+            frames: vec![m1, mon(2, Rect::new(4, 0, 4, 4), 2, GREEN)],
+        };
+        let out = crop(
+            &frames,
+            Rect::new(0, 0, 8, 4),
+            GapFill::Black,
+            OutputResolution::Native,
+        )
+        .unwrap();
+        assert_eq!(out.dimensions(), (16, 8));
+        for y in 0..8 {
+            for x in 0..8 {
+                let want = if (x / 2 + y / 2) % 2 == 0 { BLUE } else { RED };
+                assert_eq!(*out.get_pixel(x, y), want, "pixel ({x}, {y})");
+            }
+        }
+    }
+
+    #[test]
+    fn resize_filter_choice() {
+        assert_eq!(resize_filter(2.0), FilterType::Nearest);
+        assert_eq!(resize_filter(3.0), FilterType::Nearest);
+        assert_eq!(resize_filter(1.5), FilterType::Lanczos3);
+        assert_eq!(resize_filter(0.5), FilterType::Lanczos3);
+    }
+
+    #[test]
+    fn spans_share_edges_at_fractional_scales() {
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 2.5] {
+            for offset in 0..40 {
+                for len in 1..40 {
+                    let (a_start, a_len) = span(offset, len, scale);
+                    let (b_start, _) = span(offset + len as i32, 1, scale);
+                    assert_eq!(
+                        a_start + a_len,
+                        b_start,
+                        "scale {scale} offset {offset} len {len}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn no_seam_between_monitors_at_fractional_scale() {
+        // Three 1x monitors side by side; a 1.25x monitor below makes Native 1.25.
+        // Old per-piece rounding left output column 2 unfilled.
+        let frames = FrozenFrames {
+            frames: vec![
+                mon(1, Rect::new(0, 0, 1, 8), 1, RED),
+                mon(2, Rect::new(1, 0, 1, 8), 1, RED),
+                mon(3, Rect::new(2, 0, 6, 8), 1, RED),
+                MonitorFrame {
+                    monitor_id: 4,
+                    bounds: Rect::new(0, 8, 8, 8),
+                    image: RgbaImage::from_pixel(10, 10, RED),
+                },
+            ],
+        };
+        let out = crop(
+            &frames,
+            Rect::new(0, 0, 8, 16),
+            GapFill::Transparent,
+            OutputResolution::Native,
+        )
+        .unwrap();
+        assert_eq!(out.dimensions(), (10, 20));
+        for (x, y, p) in out.enumerate_pixels() {
+            assert_eq!(p.0[3], 255, "gap pixel at ({x}, {y})");
+        }
     }
 
     fn single_red_screen() -> FrozenFrames {
