@@ -1,5 +1,5 @@
 use super::HistoryStore;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::settings::HistorySettings;
 
 const DAY_MS: i64 = 86_400_000;
@@ -14,7 +14,7 @@ impl From<&HistorySettings> for PurgePolicy {
     fn from(h: &HistorySettings) -> Self {
         Self {
             max_age_days: h.max_age_days,
-            max_size_bytes: h.max_size_mb.map(|mb| mb * 1024 * 1024),
+            max_size_bytes: h.max_size_mb.map(|mb| mb.saturating_mul(1024 * 1024)),
         }
     }
 }
@@ -33,7 +33,9 @@ impl PurgeReport {
 }
 
 impl HistoryStore {
-    /// Apply automatic cleanup. Starred captures are never removed.
+    /// Apply automatic cleanup. Starred captures are never removed. A row that
+    /// cannot be read (corrupt mode or path) is logged by id, skipped and left in
+    /// place, so it does not stop the rest of the cleanup.
     pub fn purge(&self, policy: &PurgePolicy, now_ms: i64) -> Result<PurgeReport> {
         let mut report = PurgeReport::default();
         if let Some(days) = policy.max_age_days {
@@ -43,7 +45,9 @@ impl HistoryStore {
                 [cutoff],
             )?;
             for id in old {
-                report.add(self.delete(id)?);
+                if let Some(freed) = self.delete_or_skip(id)? {
+                    report.add(freed);
+                }
             }
         }
         if let Some(limit) = policy.max_size_bytes {
@@ -57,7 +61,9 @@ impl HistoryStore {
                     if total <= limit {
                         break;
                     }
-                    let freed = self.delete(id)?;
+                    let Some(freed) = self.delete_or_skip(id)? else {
+                        continue;
+                    };
                     total -= freed;
                     report.add(freed);
                 }
@@ -66,7 +72,8 @@ impl HistoryStore {
         Ok(report)
     }
 
-    /// Manual "Clear all" from Settings (UI confirms first).
+    /// Manual "Clear all" from Settings (UI confirms first). Unreadable rows are
+    /// skipped the same way as in `purge`.
     pub fn clear_all(&self, include_starred: bool) -> Result<PurgeReport> {
         let sql = if include_starred {
             "SELECT id FROM captures"
@@ -75,9 +82,24 @@ impl HistoryStore {
         };
         let mut report = PurgeReport::default();
         for id in self.ids(sql, ())? {
-            report.add(self.delete(id)?);
+            if let Some(freed) = self.delete_or_skip(id)? {
+                report.add(freed);
+            }
         }
         Ok(report)
+    }
+
+    /// `Some(bytes freed)` on success; `None` when the row is unreadable (logged by id).
+    /// Every other error propagates.
+    fn delete_or_skip(&self, id: i64) -> Result<Option<u64>> {
+        match self.delete(id) {
+            Ok(freed) => Ok(Some(freed)),
+            Err(Error::Db(rusqlite::Error::FromSqlConversionFailure(..))) => {
+                tracing::warn!(id, "skipping unreadable history row");
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
     }
 
     fn ids(&self, sql: &str, params: impl rusqlite::Params) -> Result<Vec<i64>> {
@@ -204,5 +226,60 @@ mod tests {
         assert!(s.get(a.id).unwrap().is_some());
         assert_eq!(s.clear_all(true).unwrap().deleted, 1);
         assert_eq!(s.total_size().unwrap(), 0);
+    }
+
+    #[test]
+    fn saturating_megabytes_never_wrap() {
+        let h = HistorySettings {
+            max_size_mb: Some(u64::MAX),
+            ..HistorySettings::default()
+        };
+        assert_eq!(PurgePolicy::from(&h).max_size_bytes, Some(u64::MAX));
+    }
+
+    fn corrupt_mode(s: &HistoryStore, id: i64) {
+        s.conn
+            .execute("UPDATE captures SET mode = 'bogus' WHERE id = ?1", [id])
+            .unwrap();
+    }
+
+    fn row_count(s: &HistoryStore, id: i64) -> i64 {
+        s.conn
+            .query_row("SELECT COUNT(*) FROM captures WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn purge_skips_unreadable_row_and_continues() {
+        let (_d, mut s) = store();
+        let bad = add(&mut s, T - 40 * DAY, CaptureMode::Region);
+        let good = add(&mut s, T - 40 * DAY, CaptureMode::Region);
+        corrupt_mode(&s, bad.id);
+        let report = s
+            .purge(
+                &PurgePolicy {
+                    max_age_days: Some(30),
+                    max_size_bytes: None,
+                },
+                T,
+            )
+            .unwrap();
+        assert_eq!(report.deleted, 1);
+        assert!(s.get(good.id).unwrap().is_none());
+        assert_eq!(row_count(&s, bad.id), 1);
+    }
+
+    #[test]
+    fn clear_all_skips_unreadable_row_and_continues() {
+        let (_d, mut s) = store();
+        let bad = add(&mut s, T, CaptureMode::Region);
+        let good = add(&mut s, T + 1, CaptureMode::Region);
+        corrupt_mode(&s, bad.id);
+        let report = s.clear_all(true).unwrap();
+        assert_eq!(report.deleted, 1);
+        assert!(s.get(good.id).unwrap().is_none());
+        assert_eq!(row_count(&s, bad.id), 1);
     }
 }
