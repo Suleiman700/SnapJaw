@@ -2,7 +2,7 @@
 //! buttons. Flattening happens in the editor (spec §3); Rust decodes the PNG it
 //! sends and encodes/saves it with the user's output settings off the UI thread.
 
-use crate::clip::png_body;
+use crate::clip::{self, png_body};
 use crate::deliver;
 use crate::docs::{Doc, Docs};
 use crate::flow;
@@ -25,8 +25,9 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 
 pub const LABEL_PREFIX: &str = "editor-";
-/// After a close request the editor has this long to store its changes.
-const CLOSE_GRACE: Duration = Duration::from_secs(3);
+/// After a close request the editor has this long to flatten and hand over the
+/// capture (`editor_keep`) and store its changes. A second request closes at once.
+const CLOSE_GRACE: Duration = Duration::from_secs(10);
 
 pub fn label(doc_id: u64) -> String {
     format!("{LABEL_PREFIX}{doc_id}")
@@ -300,15 +301,45 @@ pub async fn editor_save_as(
 }
 
 fn save(app: &AppHandle, id: u64, png: &[u8], save_as: bool) -> Result<SaveReply, String> {
-    let settings = app.state::<AppState>().settings();
-    let image = output_files::decode_png(png).map_err(|e| {
+    let image = decode(png)?;
+    let (stem, previous) = save_target(app, id)?;
+    let reply = save_image(app, id, &image, &stem, previous, save_as)?;
+    if reply == SaveReply::Saved {
+        tracing::info!(
+            width = image.width(),
+            height = image.height(),
+            save_as,
+            "editor image saved"
+        );
+    }
+    Ok(reply)
+}
+
+fn decode(png: &[u8]) -> Result<RgbaImage, String> {
+    output_files::decode_png(png).map_err(|e| {
         tracing::warn!(error = %e, "editor image could not be decoded");
         "The image could not be prepared.".to_string()
-    })?;
-    let docs = app.state::<Docs>();
-    let (stem, previous) = docs
+    })
+}
+
+/// The doc's file stem and the file this editor saved before, if any.
+fn save_target(app: &AppHandle, id: u64) -> Result<(String, Option<PathBuf>), String> {
+    app.state::<Docs>()
         .with(id, |d| (d.file_stem.clone(), d.saved_path.clone()))
-        .ok_or_else(gone)?;
+        .ok_or_else(gone)
+}
+
+/// Save (or Save As) `image`: replace the file saved before, else write a new
+/// file in the save folder, asking for one (and remembering it) if none is set.
+fn save_image(
+    app: &AppHandle,
+    id: u64,
+    image: &RgbaImage,
+    stem: &str,
+    previous: Option<PathBuf>,
+    save_as: bool,
+) -> Result<SaveReply, String> {
+    let settings = app.state::<AppState>().settings();
     let base = settings.output.encode_options();
     let written = if save_as {
         let mut dialog = app
@@ -325,10 +356,10 @@ fn save(app: &AppHandle, id: u64, png: &[u8], save_as: bool) -> Result<SaveReply
         let Some(chosen) = dialog.blocking_save_file().and_then(|p| p.into_path().ok()) else {
             return Ok(SaveReply::Cancelled);
         };
-        write_replacing(&chosen, &image, base)
+        write_replacing(&chosen, image, base)
     } else if let Some(path) = previous {
         // Saving again replaces the file this editor wrote before.
-        write_replacing(&path, &image, base)
+        write_replacing(&path, image, base)
     } else {
         let Some(dir) = settings.output.save_folder.clone().or_else(|| {
             let picked = flow::ask_folder(app);
@@ -339,20 +370,64 @@ fn save(app: &AppHandle, id: u64, png: &[u8], save_as: bool) -> Result<SaveReply
         }) else {
             return Ok(SaveReply::NoFolder);
         };
-        deliver::save_file(&dir, &stem, &image, &base).map_err(|e| e.to_string())
+        deliver::save_file(&dir, stem, image, &base).map_err(|e| e.to_string())
     };
     let path = written.map_err(|e| {
         tracing::warn!(error = %e, "saving from the editor failed");
         "Could not save the file.".to_string()
     })?;
-    docs.with(id, |d| d.saved_path = Some(path));
-    tracing::info!(
-        width = image.width(),
-        height = image.height(),
-        save_as,
-        "editor image saved"
-    );
+    app.state::<Docs>().with(id, |d| d.saved_path = Some(path));
     Ok(SaveReply::Saved)
+}
+
+/// Header carrying whether `editor_keep` also saves ("1") or only copies.
+const KEEP_SAVE_HEADER: &str = "x-snapjaw-save";
+
+/// Closing keeps the capture (Esc or the close button): copy the flattened PNG
+/// and, when asked, save it like Save does. Returns once the image is received;
+/// the work and its toast run in the background so the window can close now.
+#[tauri::command]
+pub fn editor_keep(
+    window: WebviewWindow,
+    app: AppHandle,
+    request: Request<'_>,
+) -> Result<(), String> {
+    let id = doc_id(&window)?;
+    let png = png_body(&request)?;
+    let with_save = request
+        .headers()
+        .get(KEEP_SAVE_HEADER)
+        .is_some_and(|v| v.as_bytes() == b"1");
+    // Read now: the doc is dropped when the window closes.
+    let (stem, previous) = save_target(&app, id)?;
+    std::thread::spawn(move || {
+        let (copied, saved) = match decode(&png) {
+            Ok(image) => {
+                let copied = clip::write_image(&app, &image);
+                let saved = with_save.then(|| save_image(&app, id, &image, &stem, previous, false));
+                (copied, saved)
+            }
+            Err(e) => (Err(e.clone()), with_save.then_some(Err(e))),
+        };
+        if let Some(Ok(SaveReply::Saved)) = saved {
+            tracing::info!("editor image kept on close");
+        }
+        flow::toast(&app, &keep_message(&copied, saved.as_ref()));
+    });
+    Ok(())
+}
+
+/// The toast after closing: what was copied and saved.
+fn keep_message(copied: &Result<(), String>, saved: Option<&Result<SaveReply, String>>) -> String {
+    match (copied, saved) {
+        (Ok(()), None) => "Copied.".into(),
+        (Ok(()), Some(Ok(SaveReply::Saved))) => "Copied and saved.".into(),
+        (Ok(()), Some(Ok(_))) => "Copied. Not saved: no folder chosen.".into(),
+        (Ok(()), Some(Err(e))) => format!("Copied. {e}"),
+        (Err(e), None | Some(Err(_))) => e.clone(),
+        (Err(e), Some(Ok(SaveReply::Saved))) => format!("Saved. {e}"),
+        (Err(e), Some(Ok(_))) => format!("{e} Not saved: no folder chosen."),
+    }
 }
 
 fn write_replacing(path: &Path, image: &RgbaImage, base: EncodeOptions) -> Result<PathBuf, String> {
@@ -438,6 +513,28 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&SaveReply::NoFolder).unwrap(),
             r#"{"status":"no_folder"}"#
+        );
+    }
+
+    #[test]
+    fn keep_toast_says_what_happened() {
+        let saved = Ok(SaveReply::Saved);
+        let no_folder = Ok(SaveReply::NoFolder);
+        let failed: Result<SaveReply, String> = Err("Could not save the file.".into());
+        assert_eq!(keep_message(&Ok(()), Some(&saved)), "Copied and saved.");
+        assert_eq!(
+            keep_message(&Ok(()), Some(&no_folder)),
+            "Copied. Not saved: no folder chosen."
+        );
+        assert_eq!(keep_message(&Ok(()), None), "Copied.");
+        assert_eq!(
+            keep_message(&Ok(()), Some(&failed)),
+            "Copied. Could not save the file."
+        );
+        let no_copy: Result<(), String> = Err("Could not copy to the clipboard.".into());
+        assert_eq!(
+            keep_message(&no_copy, Some(&saved)),
+            "Saved. Could not copy to the clipboard."
         );
     }
 }

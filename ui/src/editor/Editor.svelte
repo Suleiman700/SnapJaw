@@ -5,7 +5,8 @@
   import { loadRgba } from '../lib/images';
   import * as api from './api';
   import { flattenPng } from './flatten';
-  import { hitTest } from './model/hittest';
+  import { closePlan, escapeStep } from './model/close';
+  import { handleHit, hitTest } from './model/hittest';
   import { commandFor, type Command } from './model/keymap';
   import {
     addShape,
@@ -70,6 +71,11 @@
   let spaceDown = $state(false);
   let fitted = false;
   let closing = false;
+  /** The document as last saved this session (`null`: not saved). */
+  let savedDoc: Doc | null = null;
+  let deleted = false;
+  /** Pointer is over a shape another press would grab (idle, not panning). */
+  let grabbable = $state(false);
   let frame = 0;
   let notesTimer = 0;
 
@@ -120,7 +126,8 @@
     if (crop) drawCropShade(ctx, shown, crop, view.zoom);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const sel = selected ? findShape(shown, selected) : undefined;
-    if (sel && tool === 'select') drawSelection(ctx, sel, view);
+    // Every tool can grab shapes, so the selection shows with every tool.
+    if (sel && !text) drawSelection(ctx, sel, view);
   }
 
   function apply(next: Doc) {
@@ -156,12 +163,6 @@
       pickColor(p);
       return;
     }
-    if (tool === 'text') {
-      const id = hitTest(doc, p, tol);
-      const hit = id ? findShape(doc, id) : undefined;
-      openText(p, hit?.kind === 'text' ? hit : undefined);
-      return;
-    }
     const r = begin(doc, tool, style, p, selected, tol);
     selected = r.selected;
     if (r.doc) apply(r.doc);
@@ -176,14 +177,33 @@
       panFrom = s;
       return;
     }
-    if (gesture.kind === 'idle') return;
+    if (gesture.kind === 'idle') {
+      grabbable = canGrab(toImage(view, s.x, s.y));
+      return;
+    }
     gesture = drag(gesture, toImage(view, s.x, s.y), e.shiftKey);
     schedule();
+  }
+
+  function canGrab(p: Point): boolean {
+    if (tool === 'crop' || tool === 'picker' || tool === 'text' || text) return false;
+    const tol = 6 / view.zoom;
+    const sel = selected ? findShape(doc, selected) : undefined;
+    return (sel !== undefined && handleHit(sel, p, tol) !== null) || hitTest(doc, p, tol) !== null;
   }
 
   function onPointerUp() {
     if (panFrom) {
       panFrom = null;
+      return;
+    }
+    if (gesture.kind === 'text') {
+      // On release, after the press has moved focus to the page, so the new
+      // box keeps the focus it is given.
+      const { at, edit } = gesture;
+      gesture = IDLE;
+      const hit = edit ? findShape(doc, edit) : undefined;
+      openText(at, hit?.kind === 'text' ? hit : undefined);
       return;
     }
     if (gesture.kind === 'idle') return;
@@ -269,7 +289,6 @@
   function setTool(next: Tool) {
     commitText();
     tool = next;
-    if (next !== 'select') selected = null;
     message = '';
   }
 
@@ -322,11 +341,20 @@
         if (init) view = centered(1 / density, init.width, init.height, viewW, viewH);
         break;
       case 'escape':
-        if (gesture.kind !== 'idle') {
-          gesture = IDLE;
-          schedule();
-        } else {
-          selected = null;
+        switch (escapeStep({ editingText: text !== null, gesture: gesture.kind !== 'idle', selected: selected !== null })) {
+          case 'finishText':
+            commitText();
+            break;
+          case 'cancelGesture':
+            gesture = IDLE;
+            schedule();
+            break;
+          case 'deselect':
+            selected = null;
+            break;
+          case 'close':
+            void requestClose();
+            break;
         }
         break;
       case 'close':
@@ -382,11 +410,13 @@
           message = t('editor.copied');
           break;
         case 'save':
-          message = replyText(await api.save(await flattenPng(doc, base)));
+        case 'saveAs': {
+          const saving = doc;
+          const reply = await (action === 'save' ? api.save : api.saveAs)(await flattenPng(saving, base));
+          if (reply.status === 'saved') savedDoc = saving;
+          message = replyText(reply);
           break;
-        case 'saveAs':
-          message = replyText(await api.saveAs(await flattenPng(doc, base)));
-          break;
+        }
         case 'pin':
           await api.pin(await flattenPng(doc, base));
           message = t('editor.pinned');
@@ -405,19 +435,36 @@
   async function deleteCapture() {
     confirmDelete = false;
     closing = true;
+    deleted = true;
     try {
       await api.remove();
     } catch (err) {
       closing = false;
+      deleted = false;
       message = t('common.failed', { reason: String(err) });
     }
   }
 
+  /** Esc, Cmd/Ctrl+W and the close button: keep the capture (copy, and save
+   * unless saved unchanged; Rust toasts the result), store edits, close. */
   async function requestClose() {
     if (closing) return;
     closing = true;
     commitText();
+    gesture = IDLE;
     window.clearTimeout(notesTimer);
+    // Let a Save in flight finish so its file is replaced, not duplicated.
+    while (busy) await new Promise((resolve) => setTimeout(resolve, 50));
+    const plan = closePlan({ deleted, savedDoc, doc });
+    if (base && plan.copy) {
+      try {
+        await api.keep(await flattenPng(doc, base), plan.save);
+      } catch (err) {
+        closing = false;
+        message = t('common.failed', { reason: String(err) });
+        return;
+      }
+    }
     try {
       await api.close(isEmpty(doc) ? null : serialize(doc), notes);
     } catch {
@@ -443,6 +490,7 @@
       }
       base = await loadRgba(i.imageUrl, i.width, i.height);
       hist = start(parseDoc(i.annotations, i.width, i.height));
+      if (i.saved) savedDoc = hist.present;
       notes = i.notes;
       init = i;
       ocr = await api.ocrStatus().catch(() => ({ available: false, message: null }));
@@ -493,6 +541,7 @@
       bind:this={canvas}
       class="canvas"
       class:pan={spaceDown}
+      class:grab={grabbable && !spaceDown}
       data-tool={tool}
       onpointerdown={onPointerDown}
       onpointermove={onPointerMove}
@@ -586,6 +635,10 @@
 
   .canvas.pan {
     cursor: grab;
+  }
+
+  .canvas.grab {
+    cursor: move;
   }
 
   .text-edit {

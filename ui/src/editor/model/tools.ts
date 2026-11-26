@@ -10,7 +10,9 @@ export type Gesture =
   | { kind: 'create'; start: Point; shape: Shape }
   | { kind: 'move'; start: Point; base: Shape; shape: Shape }
   | { kind: 'resize'; handle: Handle; base: Shape; shape: Shape }
-  | { kind: 'crop'; start: Point; box: Box };
+  | { kind: 'crop'; start: Point; box: Box }
+  /** Text tool press: the editor opens a text box at `at` on release. */
+  | { kind: 'text'; at: Point; edit: string | null };
 
 export const IDLE: Gesture = { kind: 'idle' };
 
@@ -24,28 +26,42 @@ export interface Begin {
   doc?: Doc;
 }
 
+/** Resize the selected shape by a handle, or move the topmost shape under `p`. */
+function grab(doc: Doc, p: Point, selected: string | null, tol: number): Begin | null {
+  const current = selected ? findShape(doc, selected) : undefined;
+  const handle = current ? handleHit(current, p, tol) : null;
+  if (current && handle) return { gesture: { kind: 'resize', handle, base: current, shape: current }, selected };
+  const id = hitTest(doc, p, tol);
+  const base = id ? findShape(doc, id) : undefined;
+  if (!id || !base) return null;
+  return { gesture: { kind: 'move', start: p, base, shape: base }, selected: id };
+}
+
 export function begin(doc: Doc, tool: Tool, style: Style, p: Point, selected: string | null, tol: number): Begin {
   switch (tool) {
-    case 'select': {
-      const current = selected ? findShape(doc, selected) : undefined;
-      const handle = current ? handleHit(current, p, tol) : null;
-      if (current && handle) return { gesture: { kind: 'resize', handle, base: current, shape: current }, selected };
-      const id = hitTest(doc, p, tol);
-      const base = id ? findShape(doc, id) : undefined;
-      if (!id || !base) return { gesture: IDLE, selected: null };
-      return { gesture: { kind: 'move', start: p, base, shape: base }, selected: id };
-    }
+    case 'select':
+      return grab(doc, p, selected, tol) ?? { gesture: IDLE, selected: null };
     case 'step': {
+      const grabbed = grab(doc, p, selected, tol);
+      if (grabbed) return grabbed;
       const shape: Shape = { id: nextId(doc), kind: 'step', at: p, color: style.color, radius: stepRadius(style.fontSize) };
       return { gesture: IDLE, selected: shape.id, doc: addShape(doc, shape) };
     }
     case 'crop':
       return { gesture: { kind: 'crop', start: p, box: { x: p.x, y: p.y, width: 0, height: 0 } }, selected: null };
-    case 'text':
+    case 'text': {
+      // Opened on release: opening on press lets the press's own focus change
+      // (mousedown on the canvas) blur the new box, which commits it empty.
+      const id = hitTest(doc, p, tol);
+      const edit = id && findShape(doc, id)?.kind === 'text' ? id : null;
+      return { gesture: { kind: 'text', at: p, edit }, selected: edit };
+    }
     case 'picker':
       return { gesture: IDLE, selected };
     default:
-      return { gesture: { kind: 'create', start: p, shape: draft(doc, tool, style, p) }, selected: null };
+      // Drawing tools edit existing shapes too: press a shape to move it, a
+      // handle of the selected shape to resize it, empty canvas to draw.
+      return grab(doc, p, selected, tol) ?? { gesture: { kind: 'create', start: p, shape: draft(doc, tool, style, p) }, selected: null };
   }
 }
 

@@ -13,6 +13,7 @@
     "allow-editor-save-as",
     "allow-editor-reveal",
     "allow-editor-delete",
+    "allow-editor-keep",
     "allow-copy-png",
     "allow-copy-text",
     "allow-ocr-status",

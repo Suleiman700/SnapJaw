@@ -93,6 +93,7 @@ pub fn run() {
             editor::editor_save_as,
             editor::editor_reveal,
             editor::editor_delete,
+            editor::editor_keep,
             preview::preview_init,
             preview::preview_open,
             preview::preview_dismiss,

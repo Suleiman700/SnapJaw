@@ -65,4 +65,44 @@ describe('gestures', () => {
     const g = drag(begin(doc, 'crop', style, { x: 10, y: 10 }, null, 2).gesture, { x: 60.4, y: 200 }, false);
     expect(end(doc, g)!.doc.crop).toEqual({ x: 10, y: 10, width: 50, height: 90 });
   });
+
+  it('a drawing tool pressed on an existing shape grabs it instead of drawing', () => {
+    const doc = addShape(emptyDoc(200, 200), rect);
+    for (const tool of ['arrow', 'rect', 'ellipse', 'line', 'pen', 'step'] as const) {
+      const r = begin(doc, tool, style, { x: 20, y: 20 }, null, 2);
+      expect(r.selected).toBe('s1');
+      expect(r.doc).toBeUndefined();
+      expect(r.gesture.kind).toBe('move');
+      const moved = end(doc, drag(r.gesture, { x: 30, y: 25 }, false))!;
+      expect(moved.doc.shapes).toHaveLength(1);
+      expect(findShape(moved.doc, 's1')).toMatchObject({ box: { x: 20, y: 15 } });
+    }
+  });
+
+  it('a drawing tool pressed on a handle of the selected shape resizes it', () => {
+    const doc = addShape(emptyDoc(200, 200), rect);
+    const r = begin(doc, 'arrow', style, { x: 50, y: 50 }, 's1', 2);
+    expect(r.gesture.kind).toBe('resize');
+    const resized = end(doc, drag(r.gesture, { x: 90, y: 70 }, false))!;
+    expect(findShape(resized.doc, 's1')).toMatchObject({ box: { width: 80, height: 60 } });
+  });
+
+  it('a drawing tool pressed on empty canvas draws and deselects', () => {
+    const doc = addShape(emptyDoc(200, 200), rect);
+    const r = begin(doc, 'arrow', style, { x: 150, y: 150 }, 's1', 2);
+    expect(r.selected).toBeNull();
+    expect(r.gesture.kind).toBe('create');
+  });
+
+  it('the text tool opens its box on release, editing a text shape it was pressed on', () => {
+    const label: Shape = { id: 's1', kind: 'text', box: { x: 10, y: 10, width: 50, height: 20 }, text: 'hi', color: '#000', fontSize: 16 };
+    const doc = addShape(emptyDoc(200, 200), label);
+    expect(begin(doc, 'text', style, { x: 100, y: 120 }, null, 2).gesture).toEqual({ kind: 'text', at: { x: 100, y: 120 }, edit: null });
+    expect(begin(doc, 'text', style, { x: 20, y: 15 }, null, 2).gesture).toEqual({ kind: 'text', at: { x: 20, y: 15 }, edit: 's1' });
+    // The press itself changes nothing; the editor opens the box on pointer-up.
+    const g = begin(doc, 'text', style, { x: 100, y: 120 }, null, 2).gesture;
+    expect(drag(g, { x: 101, y: 121 }, false)).toBe(g);
+    expect(end(doc, g)).toBeNull();
+    expect(preview(doc, g)).toBe(doc);
+  });
 });

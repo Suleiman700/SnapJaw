@@ -17,6 +17,7 @@ pub const COMMANDS: &[&str] = &[
     "editor_save_as",
     "editor_reveal",
     "editor_delete",
+    "editor_keep",
     "copy_png",
     "copy_text",
     "ocr_status",

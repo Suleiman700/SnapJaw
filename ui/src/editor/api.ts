@@ -37,6 +37,8 @@ export const close = (annotations: string | null, notes: string) => invoke<void>
 export const ocrStatus = () => invoke<OcrStatus>('ocr_status');
 export const ocrRecognize = (area: Box | null) => invoke<string>('ocr_recognize', { area });
 export const copyText = (text: string) => invoke<void>('copy_text', { text });
+/** Closing keeps the capture: copy it and, if `save`, save it; Rust toasts the result. */
+export const keep = (png: Uint8Array, save: boolean) => invoke<void>('editor_keep', png, { headers: { 'x-snapjaw-save': save ? '1' : '0' } });
 export const pin = (png: Uint8Array) => invoke<void>('editor_pin', png);
 
 export function onCloseRequested(handler: () => void): Promise<UnlistenFn> {
