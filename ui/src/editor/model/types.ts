@@ -1,5 +1,6 @@
 // The editor's vector document. Coordinates are image pixels of the capture;
-// annotations may sit outside it (negative, or past width/height) and grow the canvas.
+// annotations and added captures may sit outside it (negative, or past
+// width/height) and grow the canvas.
 // `Doc` is what the history stores as `annotations` (JSON) for re-editing.
 
 import type { ArrowHead } from './arrow';
@@ -68,18 +69,24 @@ export type Shape =
   | { id: string; kind: 'text'; box: Box; text: string; color: string; fontSize: number }
   | { id: string; kind: 'step'; at: Point; color: string; radius: number }
   | { id: string; kind: 'blur'; box: Box; mode: BlurMode; block: number }
-  | { id: string; kind: 'spotlight'; box: Box };
+  | { id: string; kind: 'spotlight'; box: Box }
+  /** A capture added to this one ("Add capture"): `part` names its pixels (the
+   *  history stores them next to the capture); `pw`×`ph` is its pixel size and
+   *  `scale` its pixels per image pixel at natural size (mixed pixel densities). */
+  | { id: string; kind: 'image'; box: Box; part: number; pw: number; ph: number; scale: number };
 
 export type ShapeKind = Shape['kind'];
 
-export const SHAPE_KINDS: ShapeKind[] = ['arrow', 'line', 'rect', 'ellipse', 'pen', 'highlighter', 'text', 'step', 'blur', 'spotlight'];
+export const SHAPE_KINDS: ShapeKind[] = ['arrow', 'line', 'rect', 'ellipse', 'pen', 'highlighter', 'text', 'step', 'blur', 'spotlight', 'image'];
 
 export interface Doc {
   version: 1;
   width: number;
   height: number;
-  /** Bottom to top. */
+  /** Bottom to top; image elements are always drawn below the annotations. */
   shapes: Shape[];
+  /** The capture's pixels per desktop unit, when known (sizes added captures). */
+  scale: number | null;
   /** Output area; `null` = the whole canvas. May reach outside the image. */
   crop: Box | null;
   /** Fill of the canvas around the image (`#rrggbb`); `null` = transparent. */

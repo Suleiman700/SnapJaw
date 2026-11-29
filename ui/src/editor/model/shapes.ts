@@ -14,7 +14,7 @@ export const isStroke = (s: Shape): s is StrokeShape => 'points' in s;
 export const stepRadius = (fontSize: number): number => Math.round(fontSize * 0.75);
 
 export function emptyDoc(width: number, height: number): Doc {
-  return { version: 1, width, height, shapes: [], crop: null, background: null, padding: 0 };
+  return { version: 1, width, height, shapes: [], scale: null, crop: null, background: null, padding: 0 };
 }
 
 export function boxFromPoints(a: Point, b: Point): Box {
@@ -83,18 +83,59 @@ export function handlePoints(s: Shape): { handle: Handle; at: Point }[] {
       { handle: 'b', at: s.b },
     ];
   }
-  if (s.kind === 'rect' || s.kind === 'ellipse' || s.kind === 'blur' || s.kind === 'spotlight') {
+  if (s.kind === 'rect' || s.kind === 'ellipse' || s.kind === 'blur' || s.kind === 'spotlight' || s.kind === 'image') {
     return BOX_HANDLES.map((handle) => ({ handle, at: boxHandle(s.box, handle) }));
   }
   return [];
 }
 
-export function resize(s: Shape, h: Handle, p: Point): Shape {
+/** Smallest side an image element can be resized to (image pixels). */
+export const MIN_IMAGE_SIDE = 4;
+
+type ImageShape = Extract<Shape, { kind: 'image' }>;
+
+/** Resize an image element by a handle: the opposite corner or edge stays put
+ *  and the image keeps its pixels' aspect, unless `free` (Shift). */
+export function resizeImage(s: ImageShape, h: Handle, p: Point, free: boolean): ImageShape {
+  if (h === 'a' || h === 'b') return s;
+  const { x, y, width, height } = s.box;
+  const right = x + width;
+  const bottom = y + height;
+  const horizontal = h.includes('w') || h.includes('e');
+  const vertical = h.includes('n') || h.includes('s');
+  let w = horizontal ? Math.max(MIN_IMAGE_SIDE, h.includes('w') ? right - p.x : p.x - x) : width;
+  let ht = vertical ? Math.max(MIN_IMAGE_SIDE, h.includes('n') ? bottom - p.y : p.y - y) : height;
+  if (!free) {
+    const aspect = s.pw / s.ph;
+    if (horizontal && vertical) {
+      // Corners follow whichever side moved further, relative to its size.
+      if (w / width >= ht / height) ht = w / aspect;
+      else w = ht * aspect;
+    } else if (horizontal) {
+      ht = w / aspect;
+    } else {
+      w = ht * aspect;
+    }
+    if (w < MIN_IMAGE_SIDE || ht < MIN_IMAGE_SIDE) {
+      const k = MIN_IMAGE_SIDE / Math.min(w, ht);
+      w *= k;
+      ht *= k;
+    }
+  }
+  return {
+    ...s,
+    box: { x: h.includes('w') ? right - w : x, y: h.includes('n') ? bottom - ht : y, width: w, height: ht },
+  };
+}
+
+/** Move handle `h` of `s` to `p`. `free` (Shift) lets image elements lose their aspect. */
+export function resize(s: Shape, h: Handle, p: Point, free = false): Shape {
   if (isSegment(s)) {
     if (h === 'a') return { ...s, a: p };
     if (h === 'b') return { ...s, b: p };
     return s;
   }
+  if (s.kind === 'image') return resizeImage(s, h, p, free);
   if (s.kind !== 'rect' && s.kind !== 'ellipse' && s.kind !== 'blur' && s.kind !== 'spotlight') return s;
   let x1 = s.box.x;
   let y1 = s.box.y;
@@ -153,6 +194,7 @@ const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'obj
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const isPoint = (v: unknown): boolean => isObject(v) && isNum(v.x) && isNum(v.y);
 const isHex = (v: unknown): v is string => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v);
+const isCount = (v: unknown): v is number => Number.isInteger(v) && (v as number) > 0;
 const isBox = (v: unknown): v is Box => isObject(v) && isNum(v.x) && isNum(v.y) && isNum(v.width) && isNum(v.height);
 
 function isShape(v: unknown): v is Shape {
@@ -168,6 +210,8 @@ function isShape(v: unknown): v is Shape {
       return isPoint(v.at) && isNum(v.radius);
     case 'text':
       return isBox(v.box) && typeof v.text === 'string' && isNum(v.fontSize);
+    case 'image':
+      return isBox(v.box) && isCount(v.part) && isCount(v.pw) && isCount(v.ph) && isNum(v.scale) && v.scale > 0;
     default:
       return isBox(v.box);
   }
@@ -181,7 +225,8 @@ function normalize(s: Shape): Shape {
 }
 
 /** A stored document for an image of `width`×`height`; anything unusable gives an empty one.
- *  Documents from before the canvas settings load with a transparent, unpadded canvas. */
+ *  Documents from before the canvas settings load with a transparent, unpadded canvas;
+ *  from before added captures, with an unknown pixel density. */
 export function parseDoc(json: string | null, width: number, height: number): Doc {
   if (!json) return emptyDoc(width, height);
   try {
@@ -192,6 +237,7 @@ export function parseDoc(json: string | null, width: number, height: number): Do
         width,
         height,
         shapes: v.shapes.filter(isShape).map(normalize),
+        scale: isNum(v.scale) && v.scale > 0 ? v.scale : null,
         crop: isBox(v.crop) ? v.crop : null,
         background: isHex(v.background) ? v.background : null,
         padding: isNum(v.padding) ? clampPadding(v.padding) : 0,
@@ -228,6 +274,7 @@ export function applyStyle(s: Shape, patch: Partial<Style>): Shape {
     case 'blur':
       return { ...s, mode: patch.blurMode ?? s.mode };
     case 'spotlight':
+    case 'image':
       return s;
   }
 }
@@ -252,6 +299,7 @@ export function styleFrom(s: Shape, style: Style): Style {
     case 'blur':
       return { ...style, blurMode: s.mode };
     case 'spotlight':
+    case 'image':
       return style;
   }
 }

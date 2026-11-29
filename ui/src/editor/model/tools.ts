@@ -120,7 +120,7 @@ export function drag(g: Gesture, p: Point, shift: boolean): Gesture {
     case 'move':
       return { ...g, shape: translate(g.base, p.x - g.start.x, p.y - g.start.y) };
     case 'resize':
-      return { ...g, shape: resize(g.base, g.handle, p) };
+      return { ...g, shape: resize(g.base, g.handle, p, shift) };
     case 'crop':
       return { ...g, box: boxFromPoints(g.start, shift ? square(g.start, p) : p) };
     default:

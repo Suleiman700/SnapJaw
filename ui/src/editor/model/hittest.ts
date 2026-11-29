@@ -55,10 +55,14 @@ export function hitShape(s: Shape, p: Point, tol: number): boolean {
   }
 }
 
-/** Id of the topmost shape under `p`. */
+/** Id of the topmost shape under `p`. Image elements are drawn below every
+ *  annotation, so annotations are tried first. */
 export function hitTest(doc: Doc, p: Point, tol: number): string | null {
-  for (let i = doc.shapes.length - 1; i >= 0; i -= 1) {
-    if (hitShape(doc.shapes[i], p, tol)) return doc.shapes[i].id;
+  for (const images of [false, true]) {
+    for (let i = doc.shapes.length - 1; i >= 0; i -= 1) {
+      const s = doc.shapes[i];
+      if ((s.kind === 'image') === images && hitShape(s, p, tol)) return s.id;
+    }
   }
   return null;
 }

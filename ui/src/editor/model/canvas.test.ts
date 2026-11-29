@@ -159,18 +159,18 @@ describe('output and flattening', () => {
   it('plans a native-resolution output offset for negative coordinates', () => {
     const d = doc(line(-40, -20, 50, 25, 2));
     const c = canvasBox(d);
-    expect(flattenPlan(d)).toEqual({ width: c.width, height: c.height, offsetX: -c.x, offsetY: -c.y, background: null });
-    expect(flattenPlan(doc())).toEqual({ width: 100, height: 50, offsetX: 0, offsetY: 0, background: null });
+    expect(flattenPlan(d)).toEqual({ width: c.width, height: c.height, offsetX: -c.x, offsetY: -c.y, scale: 1, background: null });
+    expect(flattenPlan(doc())).toEqual({ width: 100, height: 50, offsetX: 0, offsetY: 0, scale: 1, background: null });
   });
 
   it('plans the background fill and padding', () => {
     const d = setBackground(setPadding(doc(), 10), '#ffffff');
-    expect(flattenPlan(d)).toEqual({ width: 120, height: 70, offsetX: 10, offsetY: 10, background: '#ffffff' });
+    expect(flattenPlan(d)).toEqual({ width: 120, height: 70, offsetX: 10, offsetY: 10, scale: 1, background: '#ffffff' });
     expect(setBackground(d, null).background).toBeNull();
   });
 
   it('plans a crop at its own offset', () => {
     const d = setCrop(doc(), { x: 10, y: 5, width: 30, height: 20 });
-    expect(flattenPlan(d)).toEqual({ width: 30, height: 20, offsetX: -10, offsetY: -5, background: null });
+    expect(flattenPlan(d)).toEqual({ width: 30, height: 20, offsetX: -10, offsetY: -5, scale: 1, background: null });
   });
 });
