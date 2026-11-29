@@ -28,6 +28,9 @@ pub trait OcrEngine: Send + Sync {
     /// Recognise every line of text in `image`, in reading order, lines joined
     /// with `\n`. An image without text gives an empty string.
     fn recognize(&self, image: &RgbaImage) -> Result<String>;
+    /// Every recognised line with its box (and its words' boxes where the engine
+    /// gives them) in pixels of `image`. No text gives an empty list.
+    fn recognize_lines(&self, image: &RgbaImage) -> Result<Vec<RecognizedLine>>;
 }
 
 /// The engine for this platform.
@@ -101,6 +104,106 @@ impl std::fmt::Debug for TextLine {
             .field("chars", &self.text.chars().count())
             .finish()
     }
+}
+
+/// A box in image pixels, origin at the top left (fractions allowed).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PixelBox {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl PixelBox {
+    /// Every coordinate times `k` (e.g. back from a resized image).
+    pub fn scaled(self, k: f64) -> Self {
+        Self {
+            x: self.x * k,
+            y: self.y * k,
+            width: self.width * k,
+            height: self.height * k,
+        }
+    }
+
+    pub fn offset(self, dx: f64, dy: f64) -> Self {
+        Self {
+            x: self.x + dx,
+            y: self.y + dy,
+            ..self
+        }
+    }
+
+    /// The smallest box holding both.
+    pub fn union(self, other: Self) -> Self {
+        let x = self.x.min(other.x);
+        let y = self.y.min(other.y);
+        Self {
+            x,
+            y,
+            width: (self.x + self.width).max(other.x + other.width) - x,
+            height: (self.y + self.height).max(other.y + other.height) - y,
+        }
+    }
+}
+
+/// A normalised box with the origin at the bottom left (Vision) in pixels of an
+/// `image_width` × `image_height` image.
+pub fn from_normalized_bottom_left(
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    image_width: u32,
+    image_height: u32,
+) -> PixelBox {
+    let (w, h) = (f64::from(image_width), f64::from(image_height));
+    PixelBox {
+        x: x * w,
+        y: (1.0 - (y + height)) * h,
+        width: width * w,
+        height: height * h,
+    }
+}
+
+/// One recognised line with its geometry in image pixels.
+#[derive(Clone, PartialEq)]
+pub struct RecognizedLine {
+    pub bounds: PixelBox,
+    /// Word boxes, when the engine reports them (empty otherwise).
+    pub words: Vec<PixelBox>,
+    pub text: String,
+}
+
+// Recognised text is private: `Debug` shows the geometry only.
+impl std::fmt::Debug for RecognizedLine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RecognizedLine")
+            .field("bounds", &self.bounds)
+            .field("words", &self.words)
+            .field("chars", &self.text.chars().count())
+            .finish()
+    }
+}
+
+/// The box around a line's words (`None` without words).
+pub fn line_from_words(words: &[PixelBox]) -> Option<PixelBox> {
+    words.iter().copied().reduce(PixelBox::union)
+}
+
+/// The boxes covering the text: each line's words, or the whole line when the
+/// engine gave no words for it.
+pub fn text_boxes(lines: &[RecognizedLine]) -> Vec<PixelBox> {
+    lines
+        .iter()
+        .flat_map(|l| {
+            if l.words.is_empty() {
+                vec![l.bounds]
+            } else {
+                l.words.clone()
+            }
+        })
+        .collect()
 }
 
 /// Join lines top to bottom. Lines whose vertical centres lie within half a line
@@ -202,6 +305,91 @@ mod tests {
         assert_eq!(pixel_area(200.0, 0.0, 5.0, 5.0, 100, 100), None);
         assert_eq!(pixel_area(1.0, 1.0, 0.0, 5.0, 100, 100), None);
         assert_eq!(pixel_area(f64::NAN, 1.0, 5.0, 5.0, 100, 100), None);
+    }
+
+    fn bx(x: f64, y: f64, width: f64, height: f64) -> PixelBox {
+        PixelBox {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn normalized_bottom_left_boxes_become_pixels() {
+        // Vision: origin bottom left, 0..1. A box at the top-left quarter of 200×100.
+        assert_eq!(
+            from_normalized_bottom_left(0.0, 0.5, 0.5, 0.5, 200, 100),
+            bx(0.0, 0.0, 100.0, 50.0)
+        );
+        // Bottom-right strip: y = 0 is the image's last row.
+        assert_eq!(
+            from_normalized_bottom_left(0.75, 0.0, 0.25, 0.1, 200, 100),
+            bx(150.0, 90.0, 50.0, 10.0)
+        );
+    }
+
+    #[test]
+    fn pixel_boxes_scale_move_and_join() {
+        assert_eq!(
+            bx(10.0, 20.0, 30.0, 40.0).scaled(0.5),
+            bx(5.0, 10.0, 15.0, 20.0)
+        );
+        assert_eq!(
+            bx(1.0, 2.0, 3.0, 4.0).offset(10.0, 20.0),
+            bx(11.0, 22.0, 3.0, 4.0)
+        );
+        assert_eq!(
+            bx(0.0, 5.0, 10.0, 5.0).union(bx(20.0, 0.0, 5.0, 5.0)),
+            bx(0.0, 0.0, 25.0, 10.0)
+        );
+    }
+
+    #[test]
+    fn line_box_is_the_union_of_its_words() {
+        // Windows reports word boxes only, in pixels of a possibly shrunk image.
+        let words = [bx(10.0, 4.0, 20.0, 8.0), bx(40.0, 2.0, 10.0, 12.0)];
+        assert_eq!(line_from_words(&words), Some(bx(10.0, 2.0, 40.0, 12.0)));
+        assert_eq!(line_from_words(&[]), None);
+        // Shrunk to half for the engine: scale by 2 to get back to the image.
+        assert_eq!(words[0].scaled(2.0), bx(20.0, 8.0, 40.0, 16.0));
+    }
+
+    #[test]
+    fn text_boxes_prefer_words_over_lines() {
+        let lines = vec![
+            RecognizedLine {
+                bounds: bx(0.0, 0.0, 100.0, 10.0),
+                words: vec![bx(0.0, 0.0, 40.0, 10.0), bx(50.0, 0.0, 50.0, 10.0)],
+                text: "two words".into(),
+            },
+            RecognizedLine {
+                bounds: bx(0.0, 20.0, 60.0, 10.0),
+                words: Vec::new(),
+                text: "line".into(),
+            },
+        ];
+        assert_eq!(
+            text_boxes(&lines),
+            vec![
+                bx(0.0, 0.0, 40.0, 10.0),
+                bx(50.0, 0.0, 50.0, 10.0),
+                bx(0.0, 20.0, 60.0, 10.0)
+            ]
+        );
+    }
+
+    #[test]
+    fn recognized_line_debug_hides_the_text() {
+        let line = RecognizedLine {
+            bounds: bx(0.0, 0.0, 1.0, 1.0),
+            words: Vec::new(),
+            text: "secret invoice".into(),
+        };
+        let dbg = format!("{line:?}");
+        assert!(!dbg.contains("secret"));
+        assert!(dbg.contains("chars: 14"));
     }
 
     #[test]

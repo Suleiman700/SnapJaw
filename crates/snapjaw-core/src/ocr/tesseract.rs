@@ -2,7 +2,7 @@
 //! The image goes in on stdin and the text comes back on stdout, so nothing is
 //! written to disk. Selected on Linux; compiled everywhere so it can be tested.
 
-use super::{Availability, OcrEngine, clean_text};
+use super::{Availability, OcrEngine, PixelBox, RecognizedLine, clean_text};
 use crate::error::{Error, Result};
 use crate::output::{EncodeOptions, encode};
 use image::RgbaImage;
@@ -77,9 +77,67 @@ pub fn prepare(image: &RgbaImage) -> RgbaImage {
     imageops::resize(image, w * 2, h * 2, FilterType::Triangle)
 }
 
-fn run(program: &Path, png: Vec<u8>) -> Result<Vec<u8>> {
+/// Lines and words from `tesseract … tsv` output (levels 4 and 5), with boxes
+/// divided by `scale` (how much the image was enlarged for tesseract). Lines
+/// without a word are left out; malformed rows are skipped.
+pub fn parse_tsv(tsv: &str, scale: f64) -> Vec<RecognizedLine> {
+    let mut lines: Vec<([u32; 4], RecognizedLine)> = Vec::new();
+    for row in tsv.lines() {
+        let cells: Vec<&str> = row.trim_end_matches('\r').split('\t').collect();
+        if cells.len() < 12 {
+            continue;
+        }
+        let nums: Option<Vec<u32>> = cells[..6].iter().map(|c| c.parse().ok()).collect();
+        let geometry: Option<Vec<f64>> = cells[6..10].iter().map(|c| c.parse().ok()).collect();
+        let (Some(nums), Some(g)) = (nums, geometry) else {
+            continue;
+        };
+        let key = [nums[1], nums[2], nums[3], nums[4]];
+        let bounds = PixelBox {
+            x: g[0],
+            y: g[1],
+            width: g[2],
+            height: g[3],
+        }
+        .scaled(1.0 / scale);
+        match nums[0] {
+            4 => lines.push((
+                key,
+                RecognizedLine {
+                    bounds,
+                    words: Vec::new(),
+                    text: String::new(),
+                },
+            )),
+            5 => {
+                let word = cells[11..].join("\t");
+                let word = word.trim();
+                if word.is_empty() {
+                    continue;
+                }
+                let Some((_, line)) = lines.iter_mut().rev().find(|(k, _)| *k == key) else {
+                    continue;
+                };
+                line.words.push(bounds);
+                if !line.text.is_empty() {
+                    line.text.push(' ');
+                }
+                line.text.push_str(word);
+            }
+            _ => {}
+        }
+    }
+    lines
+        .into_iter()
+        .map(|(_, line)| line)
+        .filter(|line| !line.words.is_empty())
+        .collect()
+}
+
+fn run(program: &Path, png: Vec<u8>, extra: &[&str]) -> Result<Vec<u8>> {
     let mut child = Command::new(program)
         .args(["stdin", "stdout"])
+        .args(extra)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -126,8 +184,20 @@ impl OcrEngine for TesseractEngine {
             ..EncodeOptions::default()
         };
         let png = encode(&prepare(image), &fast)?;
-        let stdout = run(&self.program, png)?;
+        let stdout = run(&self.program, png, &[])?;
         Ok(clean_text(&String::from_utf8_lossy(&stdout)))
+    }
+
+    fn recognize_lines(&self, image: &RgbaImage) -> Result<Vec<RecognizedLine>> {
+        let fast = EncodeOptions {
+            png_level: 1,
+            ..EncodeOptions::default()
+        };
+        let prepared = prepare(image);
+        let scale = f64::from(prepared.width()) / f64::from(image.width().max(1));
+        let png = encode(&prepared, &fast)?;
+        let stdout = run(&self.program, png, &["tsv"])?;
+        Ok(parse_tsv(&String::from_utf8_lossy(&stdout), scale))
     }
 }
 
@@ -157,6 +227,70 @@ mod tests {
             find_program(&[PathBuf::from("/nonexistent"), dir.path().to_path_buf()]),
             Some(exe)
         );
+    }
+
+    /// `tesseract stdin stdout tsv` output for two lines (tabs; empty text cells kept).
+    const TSV: &str = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n\
+1\t1\t0\t0\t0\t0\t0\t0\t600\t200\t-1\t\n\
+2\t1\t1\t0\t0\t0\t20\t30\t400\t100\t-1\t\n\
+3\t1\t1\t1\t0\t0\t20\t30\t400\t100\t-1\t\n\
+4\t1\t1\t1\t1\t0\t20\t30\t400\t40\t-1\t\n\
+5\t1\t1\t1\t1\t1\t20\t30\t180\t40\t96.5\tSNAP\n\
+5\t1\t1\t1\t1\t2\t220\t30\t200\t40\t95.1\t42\n\
+4\t1\t1\t1\t2\t0\t20\t90\t400\t40\t-1\t\n\
+5\t1\t1\t1\t2\t1\t20\t90\t180\t40\t93.0\tCROP\n\
+5\t1\t1\t1\t2\t2\t220\t90\t200\t40\t-1\t  \n\
+4\t1\t2\t1\t1\t0\t20\t150\t100\t20\t-1\t\n\
+5\t1\t2\t1\t1\t1\t20\t150\t100\t20\t-1\t\n";
+
+    fn bx(x: f64, y: f64, width: f64, height: f64) -> PixelBox {
+        PixelBox {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn tsv_gives_lines_with_words_in_original_pixels() {
+        // The image was doubled for tesseract: boxes come back halved.
+        let lines = parse_tsv(TSV, 2.0);
+        assert_eq!(lines.len(), 2, "the line without words is dropped");
+        assert_eq!(lines[0].bounds, bx(10.0, 15.0, 200.0, 20.0));
+        assert_eq!(
+            lines[0].words,
+            vec![bx(10.0, 15.0, 90.0, 20.0), bx(110.0, 15.0, 100.0, 20.0)]
+        );
+        assert_eq!(lines[0].text, "SNAP 42");
+        assert_eq!(lines[1].bounds, bx(10.0, 45.0, 200.0, 20.0));
+        assert_eq!(lines[1].words, vec![bx(10.0, 45.0, 90.0, 20.0)]);
+        assert_eq!(lines[1].text, "CROP");
+    }
+
+    #[test]
+    fn tsv_tolerates_junk() {
+        assert!(parse_tsv("", 1.0).is_empty());
+        assert!(parse_tsv("level\tpage_num\n", 1.0).is_empty());
+        // A word without its line row, a short row and a bad number are skipped.
+        let junk =
+            "5\t1\t1\t1\t1\t1\t0\t0\t5\t5\t90\tx\n4\t1\n4\t1\t1\t1\t1\t0\tz\t0\t5\t5\t-1\t\n";
+        assert!(parse_tsv(junk, 1.0).is_empty());
+        // Windows line ends.
+        let crlf = "4\t1\t1\t1\t1\t0\t0\t0\t9\t9\t-1\t\r\n5\t1\t1\t1\t1\t1\t1\t1\t4\t4\t90\tok\r\n";
+        let lines = parse_tsv(crlf, 1.0);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].text, "ok");
+    }
+
+    #[test]
+    fn missing_program_has_no_boxes_either() {
+        let engine = TesseractEngine::with_program("/nonexistent/snapjaw-no-tesseract");
+        let img = RgbaImage::from_pixel(4, 4, Rgba([255, 255, 255, 255]));
+        assert!(matches!(
+            engine.recognize_lines(&img),
+            Err(Error::OcrUnavailable(INSTALL_HINT))
+        ));
     }
 
     #[test]

@@ -1,6 +1,8 @@
 //! macOS: the Vision framework's text recogniser (`VNRecognizeTextRequest`).
 
-use super::{Availability, OcrEngine, TextLine, reading_order};
+use super::{
+    Availability, OcrEngine, RecognizedLine, TextLine, from_normalized_bottom_left, reading_order,
+};
 use crate::error::{Error, Result};
 use image::RgbaImage;
 use objc2::AnyThread;
@@ -23,8 +25,43 @@ impl OcrEngine for VisionEngine {
     }
 
     fn recognize(&self, image: &RgbaImage) -> Result<String> {
-        autoreleasepool(|_| recognize(image))
+        let found = autoreleasepool(|_| observe(image))?;
+        // Vision boxes are normalised with the origin at the bottom left.
+        let lines = found
+            .into_iter()
+            .map(|(b, text)| TextLine {
+                x: b.x,
+                y: 1.0 - (b.y + b.height),
+                width: b.width,
+                height: b.height,
+                text,
+            })
+            .collect();
+        Ok(reading_order(lines))
     }
+
+    fn recognize_lines(&self, image: &RgbaImage) -> Result<Vec<RecognizedLine>> {
+        let found = autoreleasepool(|_| observe(image))?;
+        let (w, h) = image.dimensions();
+        // Vision reports line boxes only (no words on this path).
+        Ok(found
+            .into_iter()
+            .filter(|(_, text)| !text.trim().is_empty())
+            .map(|(b, text)| RecognizedLine {
+                bounds: from_normalized_bottom_left(b.x, b.y, b.width, b.height, w, h),
+                words: Vec::new(),
+                text,
+            })
+            .collect())
+    }
+}
+
+/// A Vision box: normalised, origin at the bottom left.
+struct Normalized {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
 }
 
 /// Wrap the RGBA pixels in a `CGImage` (alpha ignored: captures are opaque).
@@ -52,7 +89,8 @@ fn cg_image(image: &RgbaImage) -> Option<CFRetained<CGImage>> {
     }
 }
 
-fn recognize(image: &RgbaImage) -> Result<String> {
+/// Every text observation's box and best reading.
+fn observe(image: &RgbaImage) -> Result<Vec<(Normalized, String)>> {
     let cg = cg_image(image).ok_or_else(|| Error::Ocr("could not prepare the image".into()))?;
     let request = VNRecognizeTextRequest::new();
     request.setRecognitionLevel(VNRequestTextRecognitionLevel::Accurate);
@@ -73,7 +111,7 @@ fn recognize(image: &RgbaImage) -> Result<String> {
         .performRequests_error(&requests)
         .map_err(|e| Error::Ocr(e.localizedDescription().to_string()))?;
     let Some(results) = request.results() else {
-        return Ok(String::new());
+        return Ok(Vec::new());
     };
     let mut lines = Vec::new();
     for observation in results.iter() {
@@ -83,14 +121,15 @@ fn recognize(image: &RgbaImage) -> Result<String> {
         };
         // SAFETY: plain getter on a live observation.
         let b = unsafe { observation.boundingBox() };
-        // Vision boxes are normalised with the origin at the bottom left.
-        lines.push(TextLine {
-            x: b.origin.x,
-            y: 1.0 - (b.origin.y + b.size.height),
-            width: b.size.width,
-            height: b.size.height,
-            text: best.string().to_string(),
-        });
+        lines.push((
+            Normalized {
+                x: b.origin.x,
+                y: b.origin.y,
+                width: b.size.width,
+                height: b.size.height,
+            },
+            best.string().to_string(),
+        ));
     }
-    Ok(reading_order(lines))
+    Ok(lines)
 }
