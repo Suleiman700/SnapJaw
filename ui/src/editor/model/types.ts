@@ -67,7 +67,8 @@ export type Shape =
   | { id: string; kind: 'rect' | 'ellipse'; box: Box; color: string; width: number; fill: boolean }
   | { id: string; kind: 'pen' | 'highlighter'; points: Point[]; color: string; width: number }
   | { id: string; kind: 'text'; box: Box; text: string; color: string; fontSize: number }
-  | { id: string; kind: 'step'; at: Point; color: string; radius: number }
+  /** `tail`: optional pointer tip; the badge points at it with an arrow. */
+  | { id: string; kind: 'step'; at: Point; color: string; radius: number; tail?: Point }
   | { id: string; kind: 'blur'; box: Box; mode: BlurMode; block: number }
   | { id: string; kind: 'spotlight'; box: Box }
   /** A capture added to this one ("Add capture"): `part` names its pixels (the

@@ -1,7 +1,7 @@
 // Pointer gestures as pure state transitions: begin → drag* → end.
 
 import type { Box, Doc, Handle, Point, Shape, Style, Tool } from './types';
-import { addShape, boxFromPoints, findShape, hasBox, isSegment, isStroke, nextId, replaceShape, resize, stepRadius, translate } from './shapes';
+import { addShape, boxFromPoints, findShape, hasBox, isSegment, isStroke, nextId, replaceShape, resize, stepRadius, translate, withTail } from './shapes';
 import { setCrop } from './canvas';
 import { handleHit, hitTest } from './hittest';
 import { HIGHLIGHTER_FACTOR, blurBlock } from './style';
@@ -43,10 +43,11 @@ export function begin(doc: Doc, tool: Tool, style: Style, p: Point, selected: st
     case 'select':
       return grab(doc, p, selected, tol) ?? { gesture: IDLE, selected: null };
     case 'step': {
+      // Placed on release; dragging away from the badge first gives it a tail.
       const grabbed = grab(doc, p, selected, tol);
       if (grabbed) return grabbed;
       const shape: Shape = { id: nextId(doc), kind: 'step', at: p, color: style.color, radius: stepRadius(style.fontSize) };
-      return { gesture: IDLE, selected: shape.id, doc: addShape(doc, shape) };
+      return { gesture: { kind: 'create', start: p, shape }, selected: null };
     }
     case 'crop':
       return { gesture: { kind: 'crop', start: p, box: { x: p.x, y: p.y, width: 0, height: 0 } }, selected: null };
@@ -109,6 +110,7 @@ export function square(a: Point, p: Point): Point {
 function extend(s: Shape, start: Point, p: Point, shift: boolean): Shape {
   if (isSegment(s)) return { ...s, b: shift ? snap45(start, p) : p };
   if (isStroke(s)) return { ...s, points: [...s.points, p] };
+  if (s.kind === 'step') return withTail(s, p);
   if (hasBox(s)) return { ...s, box: boxFromPoints(start, shift ? square(start, p) : p) };
   return s;
 }

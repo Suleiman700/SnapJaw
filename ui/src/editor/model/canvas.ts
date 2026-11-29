@@ -6,7 +6,7 @@
 
 import type { Box, Doc, Point, Shape } from './types';
 import { arrowShape } from './arrow';
-import { boxFromPoints, clampBox, clampPadding, grow } from './shapes';
+import { boxFromPoints, clampBox, clampPadding, grow, stepTail } from './shapes';
 
 /** Space kept past an annotation that sticks out of the image. */
 export const CANVAS_MARGIN = 8;
@@ -62,7 +62,9 @@ export function extent(s: Shape): Box {
       return s.fill ? s.box : grow(s.box, s.width / 2);
     case 'step': {
       const r = s.radius + Math.max(1, s.radius * 0.12) / 2;
-      return { x: s.at.x - r, y: s.at.y - r, width: 2 * r, height: 2 * r };
+      const badge = { x: s.at.x - r, y: s.at.y - r, width: 2 * r, height: 2 * r };
+      const tail = stepTail(s);
+      return tail ? union(badge, extent({ id: s.id, kind: 'arrow', a: tail.a, b: tail.b, color: s.color, width: tail.width })) : badge;
     }
     case 'text':
       // Measured when committed: covers every line at its font size.

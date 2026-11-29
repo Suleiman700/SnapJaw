@@ -59,10 +59,11 @@ describe('gestures', () => {
     expect(end(doc, moving.gesture)).toBeNull(); // a click without moving changes nothing
   });
 
-  it('step badges are added on click', () => {
-    const r = begin(emptyDoc(100, 100), 'step', style, { x: 40, y: 40 }, null, 2);
-    expect(r.doc!.shapes[0]).toMatchObject({ kind: 'step', at: { x: 40, y: 40 }, radius: 15 });
-    expect(r.gesture).toEqual(IDLE);
+  it('step badges are placed when the press ends (tails: steptail.test.ts)', () => {
+    const doc = emptyDoc(100, 100);
+    const r = begin(doc, 'step', style, { x: 40, y: 40 }, null, 2);
+    expect(r.gesture.kind).toBe('create');
+    expect(end(doc, r.gesture)!.doc.shapes[0]).toMatchObject({ kind: 'step', at: { x: 40, y: 40 }, radius: 15 });
   });
 
   it('crop drags set the document crop', () => {

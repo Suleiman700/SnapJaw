@@ -1,5 +1,5 @@
 import type { Box, Doc, Handle, Point, Shape } from './types';
-import { grow, handlePoints } from './shapes';
+import { grow, handlePoints, stepTail } from './shapes';
 
 export function distToSegment(p: Point, a: Point, b: Point): number {
   const dx = b.x - a.x;
@@ -48,8 +48,11 @@ export function hitShape(s: Shape, p: Point, tol: number): boolean {
       if (s.fill && d <= 1) return true;
       return Math.abs(d - 1) * Math.min(rx, ry) <= reach;
     }
-    case 'step':
-      return Math.hypot(p.x - s.at.x, p.y - s.at.y) <= s.radius + tol;
+    case 'step': {
+      if (Math.hypot(p.x - s.at.x, p.y - s.at.y) <= s.radius + tol) return true;
+      const tail = stepTail(s);
+      return tail !== null && distToSegment(p, tail.a, tail.b) <= tol + tail.width;
+    }
     default:
       return inBox(grow(s.box, tol), p);
   }

@@ -3,9 +3,9 @@
 // identity when flattening).
 
 import type { BlurMode, Box, Doc, Point, Shape } from './model/types';
-import { arrowShape } from './model/arrow';
+import { arrowShape, type ArrowHead } from './model/arrow';
 import { canvasBox, pixelsBox } from './model/canvas';
-import { bounds, handlePoints, stepNumber } from './model/shapes';
+import { bounds, handlePoints, stepNumber, stepTail } from './model/shapes';
 import { FONT_FAMILY, LINE_HEIGHT, fontFor } from './model/style';
 import { toScreen, type View } from './model/viewport';
 
@@ -130,6 +130,21 @@ function strokePath(ctx: CanvasRenderingContext2D, points: Point[]): void {
   ctx.stroke();
 }
 
+function drawArrow(ctx: CanvasRenderingContext2D, a: Point, b: Point, width: number, head: ArrowHead, color: string): void {
+  const g = arrowShape(a, b, width, head);
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineWidth = width;
+  for (const line of g.strokes) strokePath(ctx, line);
+  for (const poly of g.fills) {
+    ctx.beginPath();
+    ctx.moveTo(poly[0].x, poly[0].y);
+    for (const p of poly.slice(1)) ctx.lineTo(p.x, p.y);
+    ctx.closePath();
+    ctx.fill();
+  }
+}
+
 function drawMark(ctx: CanvasRenderingContext2D, doc: Doc, s: Shape): void {
   ctx.save();
   ctx.lineCap = 'round';
@@ -140,21 +155,9 @@ function drawMark(ctx: CanvasRenderingContext2D, doc: Doc, s: Shape): void {
       ctx.lineWidth = s.width;
       strokePath(ctx, [s.a, s.b]);
       break;
-    case 'arrow': {
-      const g = arrowShape(s.a, s.b, s.width, s.head ?? 'plain');
-      ctx.strokeStyle = s.color;
-      ctx.fillStyle = s.color;
-      ctx.lineWidth = s.width;
-      for (const line of g.strokes) strokePath(ctx, line);
-      for (const poly of g.fills) {
-        ctx.beginPath();
-        ctx.moveTo(poly[0].x, poly[0].y);
-        for (const p of poly.slice(1)) ctx.lineTo(p.x, p.y);
-        ctx.closePath();
-        ctx.fill();
-      }
+    case 'arrow':
+      drawArrow(ctx, s.a, s.b, s.width, s.head ?? 'plain', s.color);
       break;
-    }
     case 'rect':
       if (s.fill) {
         ctx.fillStyle = s.color;
@@ -201,6 +204,9 @@ function drawMark(ctx: CanvasRenderingContext2D, doc: Doc, s: Shape): void {
       break;
     }
     case 'step': {
+      // The tail first, so the badge sits on top of where it starts.
+      const tail = stepTail(s);
+      if (tail) drawArrow(ctx, tail.a, tail.b, tail.width, 'plain', s.color);
       ctx.beginPath();
       ctx.arc(s.at.x, s.at.y, s.radius, 0, Math.PI * 2);
       ctx.fillStyle = s.color;

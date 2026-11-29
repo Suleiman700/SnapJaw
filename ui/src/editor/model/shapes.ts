@@ -40,6 +40,29 @@ export function nextId(doc: Doc): string {
   return `s${max + 1}`;
 }
 
+type StepShape = Extract<Shape, { kind: 'step' }>;
+
+/** A step badge's tail as an arrow from the badge rim to its tip (`null`: none,
+ *  or a tip inside the badge). Drawn in the badge colour. */
+export function stepTail(s: Shape): { a: Point; b: Point; width: number } | null {
+  if (s.kind !== 'step' || !s.tail) return null;
+  const dx = s.tail.x - s.at.x;
+  const dy = s.tail.y - s.at.y;
+  const len = Math.hypot(dx, dy);
+  if (len <= s.radius) return null;
+  return {
+    a: { x: s.at.x + (dx / len) * s.radius, y: s.at.y + (dy / len) * s.radius },
+    b: s.tail,
+    width: Math.max(2, Math.round(s.radius * 0.3)),
+  };
+}
+
+/** `s` pointing its tail at `p`, or without a tail when `p` is inside the badge. */
+export function withTail(s: StepShape, p: Point): StepShape {
+  const { tail: _drop, ...rest } = s;
+  return Math.hypot(p.x - s.at.x, p.y - s.at.y) > s.radius ? { ...rest, tail: p } : rest;
+}
+
 export function bounds(s: Shape): Box {
   switch (s.kind) {
     case 'arrow':
@@ -52,8 +75,15 @@ export function bounds(s: Shape): Box {
       const box = { x: Math.min(...xs), y: Math.min(...ys), width: Math.max(...xs) - Math.min(...xs), height: Math.max(...ys) - Math.min(...ys) };
       return grow(box, s.width / 2);
     }
-    case 'step':
-      return { x: s.at.x - s.radius, y: s.at.y - s.radius, width: s.radius * 2, height: s.radius * 2 };
+    case 'step': {
+      const badge = { x: s.at.x - s.radius, y: s.at.y - s.radius, width: s.radius * 2, height: s.radius * 2 };
+      const tail = stepTail(s);
+      if (!tail) return badge;
+      const t = grow(boxFromPoints(tail.a, tail.b), tail.width);
+      const x = Math.min(badge.x, t.x);
+      const y = Math.min(badge.y, t.y);
+      return { x, y, width: Math.max(badge.x + badge.width, t.x + t.width) - x, height: Math.max(badge.y + badge.height, t.y + t.height) - y };
+    }
     default:
       return s.box;
   }
@@ -63,7 +93,7 @@ export function translate(s: Shape, dx: number, dy: number): Shape {
   const move = (p: Point): Point => ({ x: p.x + dx, y: p.y + dy });
   if (isSegment(s)) return { ...s, a: move(s.a), b: move(s.b) };
   if (isStroke(s)) return { ...s, points: s.points.map(move) };
-  if (s.kind === 'step') return { ...s, at: move(s.at) };
+  if (s.kind === 'step') return { ...s, at: move(s.at), ...(s.tail ? { tail: move(s.tail) } : {}) };
   return { ...s, box: { ...s.box, x: s.box.x + dx, y: s.box.y + dy } };
 }
 
@@ -75,8 +105,10 @@ function boxHandle(b: Box, h: Handle): Point {
   return { x, y };
 }
 
-/** Resize handles; text, steps and strokes only move. */
+/** Resize handles; text and strokes only move. A step badge has one at its tail
+ *  tip (on its rim when it has no tail, to pull one out). */
 export function handlePoints(s: Shape): { handle: Handle; at: Point }[] {
+  if (s.kind === 'step') return [{ handle: 'b', at: s.tail ?? { x: s.at.x + s.radius, y: s.at.y } }];
   if (isSegment(s)) {
     return [
       { handle: 'a', at: s.a },
@@ -136,6 +168,7 @@ export function resize(s: Shape, h: Handle, p: Point, free = false): Shape {
     return s;
   }
   if (s.kind === 'image') return resizeImage(s, h, p, free);
+  if (s.kind === 'step') return h === 'b' ? withTail(s, p) : s;
   if (s.kind !== 'rect' && s.kind !== 'ellipse' && s.kind !== 'blur' && s.kind !== 'spotlight') return s;
   let x1 = s.box.x;
   let y1 = s.box.y;
@@ -217,8 +250,12 @@ function isShape(v: unknown): v is Shape {
   }
 }
 
-/** Drop an unknown arrow head (drawn as plain). */
+/** Drop an unknown arrow head (drawn as plain) and a broken step tail. */
 function normalize(s: Shape): Shape {
+  if (s.kind === 'step' && s.tail !== undefined && !isPoint(s.tail)) {
+    const { tail: _drop, ...rest } = s;
+    return rest;
+  }
   if (s.kind !== 'arrow' || s.head === undefined || isArrowHead(s.head)) return s;
   const { head: _drop, ...rest } = s;
   return rest;
