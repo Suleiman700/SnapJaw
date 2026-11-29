@@ -353,6 +353,26 @@ mod tests {
         );
     }
 
+    /// Strings the settings recorder (`ui/src/settings/hotkeys.ts`) produces.
+    #[test]
+    fn recorder_output_round_trips() {
+        for (recorded, canonical) in [
+            ("Alt+Shift+5", "Alt+Shift+5"),
+            ("Super+Shift+5", "Shift+Super+5"),
+            ("Super+Ctrl+Alt+Shift+K", "Ctrl+Alt+Shift+Super+K"),
+            ("Ctrl+Shift+Slash", "Ctrl+Shift+Slash"),
+            ("Alt+Comma", "Alt+Comma"),
+            ("Alt+Space", "Alt+Space"),
+            ("Ctrl+Up", "Ctrl+Up"),
+            ("F5", "F5"),
+        ] {
+            assert_eq!(
+                Accelerator::parse(recorded).unwrap().to_canonical(),
+                canonical
+            );
+        }
+    }
+
     #[test]
     fn function_keys_may_stand_alone() {
         assert_eq!(Accelerator::parse("f5").unwrap().to_canonical(), "F5");

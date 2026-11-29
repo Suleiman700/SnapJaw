@@ -53,6 +53,7 @@ export const settings = {
   'settings.hotkeys.none': 'Not set',
   'settings.hotkeys.record': 'Press the shortcut…',
   'settings.hotkeys.recordHint': 'Esc cancels, Backspace removes it.',
+  'settings.hotkeys.reserved': 'macOS keeps {shortcut} for itself. Try another shortcut.',
   'settings.hotkeys.clear': 'Remove shortcut',
   'settings.hotkeys.reset': 'Reset to defaults',
   'settings.hotkeys.delaySeconds': '{n} s',

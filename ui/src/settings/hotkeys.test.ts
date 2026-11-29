@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { displayAccel, flagsFor, freezeApplies, freezeToOverride, isCaptureAction, isToolAction, keyName, overrideToFreeze, recordKey, type KeyEventLike } from './hotkeys';
+import { displayAccel, flagsFor, isReserved, modifierPreview, freezeApplies, freezeToOverride, isCaptureAction, isToolAction, keyName, overrideToFreeze, recordKey, type KeyEventLike } from './hotkeys';
 
 const press = (code: string, mods: Partial<KeyEventLike> = {}): KeyEventLike => ({
   key: '',
@@ -34,6 +34,48 @@ describe('recording shortcuts', () => {
     expect(recordKey(press('Escape'), true)).toEqual({ kind: 'cancel' });
     expect(recordKey(press('Backspace'), false)).toEqual({ kind: 'clear' });
     expect(recordKey(press('Backspace', { altKey: true }), false)).toEqual({ kind: 'done', accelerator: 'Alt+Backspace' });
+  });
+
+  it('uses the physical key, whatever character macOS composes', () => {
+    // Option+letter composes (å, ß, ∑) or a dead key; Shift+digit gives a symbol.
+    expect(recordKey(press('KeyA', { key: 'å', altKey: true, shiftKey: true }), true)).toEqual({ kind: 'done', accelerator: 'Alt+Shift+A' });
+    expect(recordKey(press('KeyE', { key: 'Dead', altKey: true }), true)).toEqual({ kind: 'done', accelerator: 'Alt+E' });
+    expect(recordKey(press('Digit5', { key: '%', shiftKey: true, metaKey: true }), true)).toEqual({ kind: 'done', accelerator: 'Super+Shift+5' });
+    expect(recordKey(press('Digit5', { key: '∞', altKey: true, shiftKey: true }), true)).toEqual({ kind: 'done', accelerator: 'Alt+Shift+5' });
+    expect(recordKey(press('F5', { key: 'F5' }), true)).toEqual({ kind: 'done', accelerator: 'F5' });
+    expect(recordKey(press('ArrowUp', { key: 'ArrowUp', ctrlKey: true }), false)).toEqual({ kind: 'done', accelerator: 'Ctrl+Up' });
+    expect(recordKey(press('Slash', { key: '?', shiftKey: true, ctrlKey: true }), false)).toEqual({ kind: 'done', accelerator: 'Ctrl+Shift+Slash' });
+    expect(recordKey(press('Comma', { key: '≤', altKey: true }), true)).toEqual({ kind: 'done', accelerator: 'Alt+Comma' });
+    expect(recordKey(press('Space', { key: ' ', altKey: true }), true)).toEqual({ kind: 'done', accelerator: 'Alt+Space' });
+  });
+
+  it('keeps modifiers in canonical order', () => {
+    const all = { metaKey: true, ctrlKey: true, altKey: true, shiftKey: true };
+    expect(recordKey(press('KeyK', all), true)).toEqual({ kind: 'done', accelerator: 'Super+Ctrl+Alt+Shift+K' });
+    expect(recordKey(press('KeyK', all), false)).toEqual({ kind: 'done', accelerator: 'Ctrl+Super+Alt+Shift+K' });
+  });
+
+  it('ignores a lone key that is not a shortcut key, and Esc with modifiers', () => {
+    expect(recordKey(press('Backquote', { altKey: true }), true)).toEqual({ kind: 'pending' });
+    expect(recordKey(press('Escape', { altKey: true }), true)).toEqual({ kind: 'pending' });
+  });
+
+  it('refuses combos macOS keeps for itself', () => {
+    expect(recordKey(press('KeyQ', { metaKey: true }), true)).toEqual({ kind: 'reserved', accelerator: 'Super+Q' });
+    expect(recordKey(press('KeyW', { metaKey: true }), true)).toEqual({ kind: 'reserved', accelerator: 'Super+W' });
+    expect(recordKey(press('KeyH', { metaKey: true }), true)).toEqual({ kind: 'reserved', accelerator: 'Super+H' });
+    expect(recordKey(press('KeyM', { metaKey: true }), true)).toEqual({ kind: 'reserved', accelerator: 'Super+M' });
+    expect(recordKey(press('Tab', { metaKey: true }), true)).toEqual({ kind: 'reserved', accelerator: 'Super+Tab' });
+    expect(recordKey(press('KeyQ', { metaKey: true, shiftKey: true }), true)).toEqual({ kind: 'done', accelerator: 'Super+Shift+Q' });
+    expect(recordKey(press('KeyQ', { metaKey: true }), false)).toEqual({ kind: 'done', accelerator: 'Super+Q' });
+    expect(isReserved('CmdOrCtrl+Q', true)).toBe(true);
+    expect(isReserved('Alt+Q', true)).toBe(false);
+  });
+
+  it('previews held modifiers', () => {
+    expect(modifierPreview(press('AltLeft', { altKey: true, shiftKey: true }), true)).toBe('⌥⇧');
+    expect(modifierPreview(press('ControlLeft', { ctrlKey: true, metaKey: true }), false)).toBe('Ctrl+Win+');
+    expect(modifierPreview(press('ShiftLeft'), true)).toBe('');
   });
 
   it('displays shortcuts the platform way', () => {

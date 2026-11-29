@@ -10,7 +10,13 @@ export interface KeyEventLike {
   shiftKey: boolean;
 }
 
-export type Recorded = { kind: 'pending' } | { kind: 'cancel' } | { kind: 'clear' } | { kind: 'done'; accelerator: string };
+export type Recorded =
+  | { kind: 'pending' }
+  | { kind: 'cancel' }
+  | { kind: 'clear' }
+  | { kind: 'done'; accelerator: string }
+  /** macOS keeps this combo for itself (quit, close, hide, minimise, app switcher). */
+  | { kind: 'reserved'; accelerator: string };
 
 const NAMED: Record<string, string> = {
   Space: 'Space',
@@ -61,14 +67,12 @@ export function keyName(code: string): string | null {
   return NAMED[code] ?? null;
 }
 
-/** One key press while recording. Rust (`accelerator_check`) validates the result. */
-export function recordKey(e: KeyEventLike, isMac: boolean): Recorded {
-  if (MODIFIER_CODES.has(e.code)) return { kind: 'pending' };
-  const anyModifier = e.metaKey || e.ctrlKey || e.altKey || e.shiftKey;
-  if (e.code === 'Escape' && !anyModifier) return { kind: 'cancel' };
-  if ((e.code === 'Backspace' || e.code === 'Delete') && !anyModifier) return { kind: 'clear' };
-  const key = keyName(e.code);
-  if (!key) return { kind: 'pending' };
+/**
+ * Held modifiers in accelerator order. Cmd is recorded as `Super` (the physical
+ * key), not `CmdOrCtrl`: a recorded shortcut means exactly the keys pressed.
+ * Conflict checks resolve `CmdOrCtrl` to `Super` on macOS, so both compare equal.
+ */
+function modifiers(e: KeyEventLike, isMac: boolean): string[] {
   const mods: string[] = [];
   if (isMac) {
     if (e.metaKey) mods.push('Super');
@@ -79,7 +83,42 @@ export function recordKey(e: KeyEventLike, isMac: boolean): Recorded {
   }
   if (e.altKey) mods.push('Alt');
   if (e.shiftKey) mods.push('Shift');
-  return { kind: 'done', accelerator: [...mods, key].join('+') };
+  return mods;
+}
+
+/** macOS combos that never reach an app's global hotkey (Cmd+Q/W/H/M/Tab). */
+const MAC_RESERVED = new Set(['Q', 'W', 'H', 'M', 'TAB']);
+
+export function isReserved(acc: string, isMac: boolean): boolean {
+  if (!isMac) return false;
+  const parts = acc.split('+').map((p) => p.trim());
+  const key = parts.pop() ?? '';
+  const mods = parts.map((m) => ALIASES[m.toLowerCase()] ?? m);
+  return mods.length === 1 && (mods[0] === 'Super' || mods[0] === 'CmdOrCtrl') && MAC_RESERVED.has(key.toUpperCase());
+}
+
+/**
+ * One key press while recording. The key comes from `e.code` (physical key), never
+ * `e.key`: on macOS Option/Shift turn it into "å", "Dead", "%"…
+ * Rust (`accelerator_check`) validates the result.
+ */
+export function recordKey(e: KeyEventLike, isMac: boolean): Recorded {
+  if (MODIFIER_CODES.has(e.code)) return { kind: 'pending' };
+  const anyModifier = e.metaKey || e.ctrlKey || e.altKey || e.shiftKey;
+  if (e.code === 'Escape' && !anyModifier) return { kind: 'cancel' };
+  if ((e.code === 'Backspace' || e.code === 'Delete') && !anyModifier) return { kind: 'clear' };
+  const key = keyName(e.code);
+  if (!key) return { kind: 'pending' };
+  const accelerator = [...modifiers(e, isMac), key].join('+');
+  if (isReserved(accelerator, isMac)) return { kind: 'reserved', accelerator };
+  return { kind: 'done', accelerator };
+}
+
+/** Modifiers held right now, shown while waiting for the key (e.g. "⌥⇧", "Ctrl+Alt+"). */
+export function modifierPreview(e: KeyEventLike, isMac: boolean): string {
+  const mods = modifiers(e, isMac);
+  if (mods.length === 0) return '';
+  return displayAccel([...mods, ''].join('+'), isMac);
 }
 
 const ALIASES: Record<string, string> = {
