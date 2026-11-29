@@ -36,9 +36,15 @@ describe('shape extent', () => {
     expect(e.x + e.width).toBeGreaterThanOrEqual(100);
   });
 
-  it('leaves out blur and spotlight, which only act on the image', () => {
-    expect(extent({ id: 'b', kind: 'blur', box: { x: -50, y: -50, width: 10, height: 10 }, mode: 'blur', block: 6 })).toBeNull();
-    expect(extent({ id: 'p', kind: 'spotlight', box: { x: -50, y: -50, width: 10, height: 10 } })).toBeNull();
+  it('covers blur and spotlight areas too', () => {
+    const box = { x: -50, y: -50, width: 10, height: 10 };
+    expect(extent({ id: 'b', kind: 'blur', box, mode: 'blur', block: 6 })).toEqual(box);
+    expect(extent({ id: 'p', kind: 'spotlight', box })).toEqual(box);
+  });
+
+  it('uses the measured box for (multi-line) text', () => {
+    const text: Shape = { id: 't', kind: 'text', box: { x: 90, y: 40, width: 60, height: 75 }, text: 'a\nb\nc', color: '#000', fontSize: 48 };
+    expect(extent(text)).toEqual(text.box);
   });
 });
 
@@ -80,6 +86,59 @@ describe('canvas bounds', () => {
     const c = canvasBox(doc(line(-1e6, 0, 1e6, 0)));
     expect(c.x).toBe(-CANVAS_LIMIT);
     expect(c.width).toBe(100 + 2 * CANVAS_LIMIT);
+  });
+});
+
+describe('every kind grows the canvas past each edge', () => {
+  // Image 100×50. Each case sticks out of one edge; the expected canvas edge is
+  // the shape's full visual bound plus the margin.
+  const M = CANVAS_MARGIN;
+  const text = (x: number, y: number): Shape => ({ id: 't', kind: 'text', box: { x, y, width: 40, height: 30 }, text: 'Hi\nthere', color: '#000', fontSize: 12 });
+  const pen = (pts: [number, number][]): Shape => ({ id: 'p', kind: 'pen', points: pts.map(([x, y]) => ({ x, y })), color: '#000', width: 6 });
+  const rect = (x: number, y: number): Shape => ({ id: 'r', kind: 'rect', box: { x, y, width: 20, height: 20 }, color: '#000', width: 16, fill: false });
+  const step = (x: number, y: number): Shape => ({ id: 's', kind: 'step', at: { x, y }, color: '#000', radius: 10 });
+  const rim = 10 + Math.max(1, 10 * 0.12) / 2;
+
+  it('left', () => {
+    expect(canvasBox(doc(text(-30, 5))).x).toBe(-30 - M);
+    expect(canvasBox(doc(pen([[-20, 10], [10, 10]]))).x).toBe(-23 - M);
+    expect(canvasBox(doc(rect(-10, 10))).x).toBe(-18 - M);
+    expect(canvasBox(doc(step(0, 25))).x).toBe(Math.floor(-rim - M));
+  });
+
+  it('top', () => {
+    expect(canvasBox(doc(text(10, -20))).y).toBe(-20 - M);
+    expect(canvasBox(doc(pen([[10, -15], [10, 10]]))).y).toBe(-18 - M);
+    expect(canvasBox(doc(rect(10, -5))).y).toBe(-13 - M);
+    expect(canvasBox(doc(step(50, 0))).y).toBe(Math.floor(-rim - M));
+  });
+
+  it('right', () => {
+    const right = (s: Shape) => {
+      const c = canvasBox(doc(s));
+      return c.x + c.width;
+    };
+    expect(right(text(80, 5))).toBe(120 + M);
+    expect(right(pen([[50, 10], [110, 10]]))).toBe(113 + M);
+    expect(right(rect(90, 10))).toBe(118 + M);
+    expect(right(step(100, 25))).toBe(Math.ceil(100 + rim + M));
+  });
+
+  it('bottom', () => {
+    const bottom = (s: Shape) => {
+      const c = canvasBox(doc(s));
+      return c.y + c.height;
+    };
+    expect(bottom(text(10, 40))).toBe(70 + M);
+    expect(bottom(pen([[10, 10], [10, 60]]))).toBe(63 + M);
+    expect(bottom(rect(10, 40))).toBe(68 + M);
+    expect(bottom(step(50, 50))).toBe(Math.ceil(50 + rim + M));
+  });
+
+  it('blur and spotlight areas', () => {
+    expect(canvasBox(doc({ id: 'b', kind: 'blur', box: { x: -30, y: 0, width: 50, height: 10 }, mode: 'pixelate', block: 6 })).x).toBe(-30 - M);
+    const c = canvasBox(doc({ id: 'p', kind: 'spotlight', box: { x: 80, y: 40, width: 40, height: 30 } }));
+    expect([c.x + c.width, c.y + c.height]).toEqual([120 + M, 70 + M]);
   });
 });
 

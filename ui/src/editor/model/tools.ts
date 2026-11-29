@@ -71,8 +71,9 @@ function draft(doc: Doc, tool: Tool, style: Style, p: Point): Shape {
   const box = { x: p.x, y: p.y, width: 0, height: 0 };
   switch (tool) {
     case 'arrow':
+      return { id, kind: 'arrow', a: p, b: p, color: style.color, width: style.width, head: style.arrow };
     case 'line':
-      return { id, kind: tool, a: p, b: p, color: style.color, width: style.width };
+      return { id, kind: 'line', a: p, b: p, color: style.color, width: style.width };
     case 'rect':
     case 'ellipse':
       return { id, kind: tool, box, color: style.color, width: style.width, fill: style.fill };

@@ -4,7 +4,7 @@
 // past width/height.
 
 import type { Box, Doc, Point, Shape } from './types';
-import { arrowGeometry } from './arrow';
+import { arrowShape } from './arrow';
 import { boxFromPoints, clampBox, clampPadding, grow } from './shapes';
 
 /** Space kept past an annotation that sticks out of the image. */
@@ -28,13 +28,13 @@ export function union(a: Box, b: Box): Box {
   return { x, y, width: Math.max(a.x + a.width, b.x + b.width) - x, height: Math.max(a.y + a.height, b.y + b.height) - y };
 }
 
-/** Everything a shape paints (strokes, arrow heads, badge rims); `null` for
- *  blur and spotlight, which only act on the image. */
-export function extent(s: Shape): Box | null {
+/** Everything a shape covers: strokes, arrow heads, badge rims, text, areas. */
+export function extent(s: Shape): Box {
   switch (s.kind) {
     case 'arrow': {
-      const g = arrowGeometry(s.a, s.b, s.width);
-      return union(grow(boxFromPoints(s.a, s.b), s.width / 2), pointsBox(g.head));
+      const g = arrowShape(s.a, s.b, s.width, s.head ?? 'plain');
+      const parts = [...g.strokes.map((line) => grow(pointsBox(line), s.width / 2)), ...g.fills.map(pointsBox)];
+      return parts.reduce(union);
     }
     case 'line':
       return grow(boxFromPoints(s.a, s.b), s.width / 2);
@@ -49,10 +49,13 @@ export function extent(s: Shape): Box | null {
       return { x: s.at.x - r, y: s.at.y - r, width: 2 * r, height: 2 * r };
     }
     case 'text':
+      // Measured when committed: covers every line at its font size.
       return s.box;
     case 'blur':
     case 'spotlight':
-      return null;
+      // Blur has no source pixels outside the image: there it shows the
+      // canvas background (drawing clamps it to the image).
+      return s.box;
   }
 }
 
@@ -67,7 +70,6 @@ export function canvasBox(doc: Doc): Box {
   let y2 = base.y + base.height;
   for (const s of doc.shapes) {
     const e = extent(s);
-    if (!e) continue;
     if (e.x < x1) x1 = e.x - CANVAS_MARGIN;
     if (e.y < y1) y1 = e.y - CANVAS_MARGIN;
     if (e.x + e.width > x2) x2 = e.x + e.width + CANVAS_MARGIN;

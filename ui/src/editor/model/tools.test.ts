@@ -3,10 +3,15 @@ import type { Shape, Style } from './types';
 import { addShape, emptyDoc, findShape } from './shapes';
 import { IDLE, begin, drag, end, preview, snap45, square } from './tools';
 
-const style: Style = { color: '#e5484d', width: 4, fontSize: 20, fill: false, blurMode: 'pixelate' };
+const style: Style = { color: '#e5484d', width: 4, fontSize: 20, fill: false, blurMode: 'pixelate', arrow: 'fat' };
 const rect: Shape = { id: 's1', kind: 'rect', box: { x: 10, y: 10, width: 40, height: 40 }, color: '#000', width: 4, fill: true };
 
 describe('gestures', () => {
+  it('draws arrows with the chosen head', () => {
+    const g = drag(begin(emptyDoc(100, 100), 'arrow', style, { x: 10, y: 10 }, null, 2).gesture, { x: 60, y: 60 }, false);
+    expect(end(emptyDoc(100, 100), g)!.doc.shapes[0]).toMatchObject({ kind: 'arrow', head: 'fat' });
+  });
+
   it('draws a rectangle and drops tiny drafts', () => {
     const doc = emptyDoc(200, 200);
     const b = begin(doc, 'rect', style, { x: 10, y: 10 }, null, 2);

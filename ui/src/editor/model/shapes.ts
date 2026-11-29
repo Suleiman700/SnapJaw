@@ -1,3 +1,4 @@
+import { isArrowHead } from './arrow';
 import { HIGHLIGHTER_FACTOR } from './style';
 import { SHAPE_KINDS, type Box, type Doc, type Handle, type Point, type Shape, type Style } from './types';
 
@@ -172,6 +173,13 @@ function isShape(v: unknown): v is Shape {
   }
 }
 
+/** Drop an unknown arrow head (drawn as plain). */
+function normalize(s: Shape): Shape {
+  if (s.kind !== 'arrow' || s.head === undefined || isArrowHead(s.head)) return s;
+  const { head: _drop, ...rest } = s;
+  return rest;
+}
+
 /** A stored document for an image of `width`×`height`; anything unusable gives an empty one.
  *  Documents from before the canvas settings load with a transparent, unpadded canvas. */
 export function parseDoc(json: string | null, width: number, height: number): Doc {
@@ -183,7 +191,7 @@ export function parseDoc(json: string | null, width: number, height: number): Do
         version: 1,
         width,
         height,
-        shapes: v.shapes.filter(isShape),
+        shapes: v.shapes.filter(isShape).map(normalize),
         crop: isBox(v.crop) ? v.crop : null,
         background: isHex(v.background) ? v.background : null,
         padding: isNum(v.padding) ? clampPadding(v.padding) : 0,
@@ -198,7 +206,10 @@ export function parseDoc(json: string | null, width: number, height: number): Do
 /** The parts of a style change that apply to `s`. Text boxes are re-measured by the caller. */
 export function applyStyle(s: Shape, patch: Partial<Style>): Shape {
   switch (s.kind) {
-    case 'arrow':
+    case 'arrow': {
+      const head = patch.arrow ?? s.head;
+      return { ...s, color: patch.color ?? s.color, width: patch.width ?? s.width, ...(head ? { head } : {}) };
+    }
     case 'line':
     case 'pen':
     case 'highlighter':
@@ -225,6 +236,7 @@ export function applyStyle(s: Shape, patch: Partial<Style>): Shape {
 export function styleFrom(s: Shape, style: Style): Style {
   switch (s.kind) {
     case 'arrow':
+      return { ...style, color: s.color, width: s.width, arrow: s.head ?? 'plain' };
     case 'line':
     case 'pen':
       return { ...style, color: s.color, width: s.width };

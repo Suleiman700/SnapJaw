@@ -2,6 +2,8 @@
 // annotations may sit outside it (negative, or past width/height) and grow the canvas.
 // `Doc` is what the history stores as `annotations` (JSON) for re-editing.
 
+import type { ArrowHead } from './arrow';
+
 export interface Point {
   x: number;
   y: number;
@@ -55,10 +57,12 @@ export interface Style {
   fontSize: number;
   fill: boolean;
   blurMode: BlurMode;
+  arrow: ArrowHead;
 }
 
 export type Shape =
-  | { id: string; kind: 'arrow' | 'line'; a: Point; b: Point; color: string; width: number }
+  /** `head` (arrows only): absent in documents from before head styles = 'plain'. */
+  | { id: string; kind: 'arrow' | 'line'; a: Point; b: Point; color: string; width: number; head?: ArrowHead }
   | { id: string; kind: 'rect' | 'ellipse'; box: Box; color: string; width: number; fill: boolean }
   | { id: string; kind: 'pen' | 'highlighter'; points: Point[]; color: string; width: number }
   | { id: string; kind: 'text'; box: Box; text: string; color: string; fontSize: number }

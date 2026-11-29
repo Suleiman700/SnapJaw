@@ -111,8 +111,18 @@ describe('shapes', () => {
     expect(applyStyle(blur, { blurMode: 'blur', color: '#fff' })).toEqual({ ...blur, mode: 'blur' });
   });
 
+  it('loads arrows saved before head styles as plain arrows', () => {
+    const old = JSON.stringify({ ...emptyDoc(100, 50), shapes: [arrow, { ...arrow, id: 's9', head: 'spiral' }, { ...arrow, id: 's8', head: 'fat' }] });
+    const shapes = parseDoc(old, 100, 50).shapes;
+    expect(shapes).toHaveLength(3);
+    expect(shapes.map((s) => (s.kind === 'arrow' ? (s.head ?? 'plain') : null))).toEqual(['plain', 'plain', 'fat']);
+    expect(applyStyle(arrow, { arrow: 'double' })).toMatchObject({ head: 'double' });
+    expect(applyStyle(rect, { arrow: 'double' })).not.toHaveProperty('head');
+  });
+
   it('reads a selected shape back into the style controls', () => {
-    const base = { color: '#000000', width: 3, fontSize: 20, fill: false, blurMode: 'pixelate' as const };
+    const base = { color: '#000000', width: 3, fontSize: 20, fill: false, blurMode: 'pixelate' as const, arrow: 'plain' as const };
+    expect(styleFrom({ ...arrow, head: 'fat' } as Shape, base)).toMatchObject({ arrow: 'fat', width: 2 });
     expect(styleFrom(rect, base)).toEqual({ ...base, color: '#f00', width: 4 });
     const hl: Shape = { id: 'h', kind: 'highlighter', points: [{ x: 0, y: 0 }], color: '#ff0', width: 25 };
     expect(styleFrom(hl, base)).toMatchObject({ color: '#ff0', width: 5 });

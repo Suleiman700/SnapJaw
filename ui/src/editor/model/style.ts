@@ -12,7 +12,7 @@ const scale = (density: number): number => Math.max(1, Math.min(4, density));
 /** Defaults in image pixels; `density` ≈ image pixels per screen point. */
 export function defaultStyle(density: number): Style {
   const d = scale(density);
-  return { color: PALETTE[0], width: Math.round(3 * d), fontSize: Math.round(20 * d), fill: false, blurMode: 'pixelate' };
+  return { color: PALETTE[0], width: Math.round(3 * d), fontSize: Math.round(20 * d), fill: false, blurMode: 'pixelate', arrow: 'plain' };
 }
 
 

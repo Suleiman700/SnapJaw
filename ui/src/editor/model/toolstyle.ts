@@ -4,7 +4,7 @@ import type { Style, Tool } from './types';
 
 export type ToolMemory = Partial<Record<Tool, Partial<Style>>>;
 
-const PER_TOOL = ['width', 'fontSize', 'fill'] as const satisfies readonly (keyof Style)[];
+const PER_TOOL = ['width', 'fontSize', 'fill', 'arrow'] as const satisfies readonly (keyof Style)[];
 
 function pick(s: Partial<Style>): Partial<Style> {
   const out: Partial<Style> = {};

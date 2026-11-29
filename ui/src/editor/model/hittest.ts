@@ -15,6 +15,8 @@ export const inBox = (b: Box, p: Point): boolean =>
 export function hitShape(s: Shape, p: Point, tol: number): boolean {
   switch (s.kind) {
     case 'arrow':
+      // A fat arrow's body is about twice the stroke wide.
+      return distToSegment(p, s.a, s.b) <= tol + (s.head === 'fat' ? s.width : s.width / 2);
     case 'line':
       return distToSegment(p, s.a, s.b) <= tol + s.width / 2;
     case 'pen':

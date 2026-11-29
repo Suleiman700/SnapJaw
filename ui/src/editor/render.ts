@@ -3,7 +3,7 @@
 // identity when flattening).
 
 import type { BlurMode, Box, Doc, Point, Shape } from './model/types';
-import { arrowGeometry } from './model/arrow';
+import { arrowShape } from './model/arrow';
 import { canvasBox, imageBox } from './model/canvas';
 import { bounds, handlePoints, stepNumber } from './model/shapes';
 import { FONT_FAMILY, LINE_HEIGHT, fontFor } from './model/style';
@@ -74,14 +74,17 @@ export function drawAnnotations(ctx: CanvasRenderingContext2D, base: CanvasImage
   if (spotlights.length > 0) {
     ctx.save();
     ctx.fillStyle = SPOTLIGHT_DIM;
-    for (const r of complementRects(imageBox(doc), spotlights)) ctx.fillRect(r.x, r.y, r.width, r.height);
+    // Dims the whole canvas (grown area included) outside the spotlights.
+    for (const r of complementRects(canvasBox(doc), spotlights)) ctx.fillRect(r.x, r.y, r.width, r.height);
     ctx.restore();
   }
   for (const s of marks) drawMark(ctx, doc, s);
 }
 
 function drawBlur(ctx: CanvasRenderingContext2D, base: CanvasImageSource, doc: Doc, s: BlurShape, scratch: HTMLCanvasElement): void {
-  // Source rectangles outside the image draw nothing in some engines: clip first.
+  // Only the image has pixels to blur: clamp to it (outside, the canvas
+  // background shows). Source rectangles outside the image also draw nothing
+  // in some engines.
   const box = intersect(s.box, imageBox(doc));
   if (!box) return;
   const plan = blurPlan(box, s.block, s.mode);
@@ -116,17 +119,18 @@ function drawMark(ctx: CanvasRenderingContext2D, doc: Doc, s: Shape): void {
       strokePath(ctx, [s.a, s.b]);
       break;
     case 'arrow': {
-      const g = arrowGeometry(s.a, s.b, s.width);
+      const g = arrowShape(s.a, s.b, s.width, s.head ?? 'plain');
       ctx.strokeStyle = s.color;
       ctx.fillStyle = s.color;
       ctx.lineWidth = s.width;
-      strokePath(ctx, [s.a, g.shaftEnd]);
-      ctx.beginPath();
-      ctx.moveTo(g.head[0].x, g.head[0].y);
-      ctx.lineTo(g.head[1].x, g.head[1].y);
-      ctx.lineTo(g.head[2].x, g.head[2].y);
-      ctx.closePath();
-      ctx.fill();
+      for (const line of g.strokes) strokePath(ctx, line);
+      for (const poly of g.fills) {
+        ctx.beginPath();
+        ctx.moveTo(poly[0].x, poly[0].y);
+        for (const p of poly.slice(1)) ctx.lineTo(p.x, p.y);
+        ctx.closePath();
+        ctx.fill();
+      }
       break;
     }
     case 'rect':
