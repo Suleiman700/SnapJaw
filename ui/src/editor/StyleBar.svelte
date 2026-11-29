@@ -17,6 +17,8 @@
     density,
     onStyle,
     onResetCrop,
+    colorCopied = false,
+    onCopyColor,
   }: {
     tool: Tool;
     style: Style;
@@ -26,6 +28,10 @@
     /** `live`: a slider is being dragged; the change is committed on release. */
     onStyle: (patch: Partial<Style>, live?: boolean) => void;
     onResetCrop: () => void;
+    /** The picked colour was just copied (shown on the colour button). */
+    colorCopied?: boolean;
+    /** Copy the picked colour in the user's colour format. */
+    onCopyColor: () => void;
   } = $props();
 
   const COLOR = ['arrow', 'line', 'rect', 'ellipse', 'pen', 'highlighter', 'text', 'step'];
@@ -132,8 +138,16 @@
   {/if}
   {#if kind === 'picker'}
     <div class="section">
-      <span class="swatch current" style:--c={style.color} aria-hidden="true"></span>
-      <span class="mono">{style.color}</span>
+      <button
+        class="pick-copy"
+        type="button"
+        aria-label={t('editor.style.copyColor')}
+        onclick={onCopyColor}
+        use:tooltip={{ label: t('editor.style.copyColor') }}
+      >
+        <span class="swatch current" style:--c={style.color} aria-hidden="true"></span>
+        <span class="mono">{colorCopied ? t('editor.style.copied') : style.color.toUpperCase()}</span>
+      </button>
       <span class="hint">{t('editor.style.pickerHint')}</span>
     </div>
   {/if}
@@ -238,6 +252,19 @@
     min-inline-size: 16px;
     block-size: 16px;
     min-block-size: 16px;
+  }
+
+  .pick-copy {
+    gap: 8px;
+    min-block-size: 28px;
+    min-inline-size: 104px;
+    padding-inline: 8px 10px;
+    border-radius: 8px;
+    background: transparent;
+  }
+
+  .pick-copy:hover:not(:disabled) {
+    background: var(--surface-2);
   }
 
   .seg {

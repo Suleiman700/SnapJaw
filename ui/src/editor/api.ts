@@ -4,6 +4,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
+import type { ColorFormat } from '../overlay/types';
 import type { Box } from './model/types';
 
 /** Pixels of a capture added to this one (raw RGBA over `url`). */
@@ -61,6 +62,9 @@ export const ocrRecognize = (area: Box | null) => invoke<string>('ocr_recognize'
 /** Recognise text in a flattened PNG (a document with added captures). */
 export const ocrRecognizePng = (png: Uint8Array) => invoke<string>('ocr_recognize_png', png);
 export const copyText = (text: string) => invoke<void>('copy_text', { text });
+/** What the colour picker copies (Settings › Capture). */
+export const colorFormat = () =>
+  invoke<{ capture: { color_format: ColorFormat } }>('get_settings').then((s) => s.capture.color_format);
 /** Closing keeps the capture: copy it and, if `save`, save it; Rust toasts the result. */
 export const keep = (png: Uint8Array, save: boolean) => invoke<void>('editor_keep', png, { headers: { 'x-snapjaw-save': save ? '1' : '0' } });
 export const pin = (png: Uint8Array) => invoke<void>('editor_pin', png);

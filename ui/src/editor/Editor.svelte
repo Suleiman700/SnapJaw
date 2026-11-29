@@ -27,6 +27,7 @@
   import { FONT_RANGE, WIDTH_RANGE, stepValue } from './model/slider';
   import { recall, remember, type ToolMemory } from './model/toolstyle';
   import { FONT_FAMILY, HIGHLIGHTER_FACTOR, defaultStyle, fontFor, layoutText, toHex } from './model/style';
+  import { LOUPE_CELLS, LOUPE_ZOOM, colorValue, loupeCells, loupePlacement } from './model/picker';
   import { IDLE, begin, draftOutline, drag, end, preview, type Gesture } from './model/tools';
   import type { Doc, Point, Shape, Style, Tool } from './model/types';
   import { canRedo, canUndo, commit, commitFrom, live, redo, start, undo, type History } from './model/undo';
@@ -92,6 +93,12 @@
   let deleted = false;
   /** Pointer is over a shape another press would grab (idle, not panning). */
   let grabbable = $state(false);
+  /** Colour-picker magnifier: where it is (stage CSS pixels) and the colour under the pointer. */
+  let loupe = $state<{ x: number; y: number; hex: string } | null>(null);
+  let loupeCanvas = $state<HTMLCanvasElement>();
+  const loupeSource = document.createElement('canvas');
+  let colorCopied = $state(false);
+  let colorCopiedTimer = 0;
   let frame = 0;
   let notesTimer = 0;
 
@@ -273,11 +280,67 @@
       return;
     }
     if (gesture.kind === 'idle') {
-      grabbable = canGrab(toImage(view, s.x, s.y));
+      const p = toImage(view, s.x, s.y);
+      grabbable = canGrab(p);
+      if (tool === 'picker' && !spaceDown) showLoupe(s, p);
+      else loupe = null;
       return;
     }
     gesture = drag(gesture, toImage(view, s.x, s.y), e.shiftKey);
     schedule();
+  }
+
+  /** The magnifier next to the pointer `s` (stage CSS pixels) over image point `p`. */
+  function showLoupe(s: Point, p: Point) {
+    const px = pixels();
+    const rgb = sampleAt(p);
+    if (!px || !rgb || !loupeCanvas) {
+      loupe = null;
+      return;
+    }
+    const { sx, sy, cells } = loupeCells(p);
+    loupeSource.width = cells;
+    loupeSource.height = cells;
+    const src = loupeSource.getContext('2d')!;
+    src.setTransform(1, 0, 0, 1, 0, 0);
+    src.clearRect(0, 0, cells, cells);
+    src.setTransform(1, 0, 0, 1, -sx, -sy);
+    drawPixels(src, px, doc);
+    const dpr = window.devicePixelRatio || 1;
+    const size = cells * LOUPE_ZOOM;
+    loupeCanvas.width = Math.round(size * dpr);
+    loupeCanvas.height = Math.round(size * dpr);
+    const ctx = loupeCanvas.getContext('2d')!;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = '#808080';
+    ctx.fillRect(0, 0, size, size);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(loupeSource, 0, 0, size, size);
+    // The pixel that a click picks.
+    const mid = Math.floor(cells / 2) * LOUPE_ZOOM;
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = '#000000';
+    ctx.strokeRect(mid - 0.5, mid - 0.5, LOUPE_ZOOM + 1, LOUPE_ZOOM + 1);
+    ctx.strokeStyle = '#ffffff';
+    ctx.strokeRect(mid + 0.5, mid + 0.5, LOUPE_ZOOM - 1, LOUPE_ZOOM - 1);
+    const at = loupePlacement(s, size, { width: viewW, height: viewH });
+    loupe = { x: at.left, y: at.top, hex: toHex(...rgb).toUpperCase() };
+  }
+
+  /** Copy the picked colour as Settings › Capture says (HEX or RGB). */
+  async function copyColor() {
+    const format = await api.colorFormat().catch(() => 'hex' as const);
+    const value = colorValue(style.color, format);
+    if (!value) return;
+    try {
+      await api.copyText(value);
+      message = t('editor.colorCopied', { color: value });
+      colorCopied = true;
+      window.clearTimeout(colorCopiedTimer);
+      colorCopiedTimer = window.setTimeout(() => (colorCopied = false), 1200);
+    } catch (err) {
+      message = t('common.failed', { reason: String(err) });
+    }
   }
 
   function canGrab(p: Point): boolean {
@@ -746,6 +809,8 @@
       {density}
       onStyle={setStyle}
       onResetCrop={() => apply(setCrop(doc, null))}
+      {colorCopied}
+      onCopyColor={() => void copyColor()}
     />
   </div>
   <div class="stage" dir="ltr" bind:clientWidth={viewW} bind:clientHeight={viewH}>
@@ -759,8 +824,18 @@
       onpointermove={onPointerMove}
       onpointerup={onPointerUp}
       onpointercancel={onPointerUp}
+      onpointerleave={() => (loupe = null)}
       ondblclick={onDoubleClick}
     ></canvas>
+    <div
+      class="loupe"
+      class:shown={loupe !== null && tool === 'picker'}
+      aria-hidden="true"
+      style:transform={loupe ? `translate(${loupe.x}px, ${loupe.y}px)` : undefined}
+    >
+      <canvas bind:this={loupeCanvas} style:inline-size="{LOUPE_CELLS * LOUPE_ZOOM}px" style:block-size="{LOUPE_CELLS * LOUPE_ZOOM}px"></canvas>
+      <span class="loupe-hex">{loupe?.hex ?? ''}</span>
+    </div>
     {#if text}
       {@const pos = toScreen(view, text.at.x, text.at.y)}
       {@const lay = measureText(text.value || ' ', text.fontSize)}
@@ -903,6 +978,39 @@
 
   .canvas.grab {
     cursor: move;
+  }
+
+  .loupe {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-start: 0;
+    z-index: 5;
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    pointer-events: none;
+  }
+
+  .loupe.shown {
+    display: flex;
+  }
+
+  .loupe canvas {
+    display: block;
+    border: 2px solid #ffffff;
+    border-radius: 6px;
+    box-shadow: 0 2px 10px rgb(0 0 0 / 0.35);
+  }
+
+  .loupe-hex {
+    padding-block: 1px;
+    padding-inline: 6px;
+    border-radius: 4px;
+    background: var(--tip-bg);
+    color: var(--tip-text);
+    font-family: var(--mono);
+    font-size: 11px;
   }
 
   .text-edit {
