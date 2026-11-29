@@ -1,0 +1,106 @@
+// The output canvas: the image, grown to hold annotations drawn outside it and
+// any padding. Everything here is in image pixels, so flattening stays at the
+// capture's native resolution; outside the image coordinates are negative or
+// past width/height.
+
+import type { Box, Doc, Point, Shape } from './types';
+import { arrowGeometry } from './arrow';
+import { boxFromPoints, clampBox, clampPadding, grow } from './shapes';
+
+/** Space kept past an annotation that sticks out of the image. */
+export const CANVAS_MARGIN = 8;
+/** How far the canvas may grow past the image on each side (keeps it drawable). */
+export const CANVAS_LIMIT = 4000;
+
+export const imageBox = (doc: Doc): Box => ({ x: 0, y: 0, width: doc.width, height: doc.height });
+
+function pointsBox(points: Point[]): Box {
+  const xs = points.map((p) => p.x);
+  const ys = points.map((p) => p.y);
+  const x = Math.min(...xs);
+  const y = Math.min(...ys);
+  return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
+}
+
+export function union(a: Box, b: Box): Box {
+  const x = Math.min(a.x, b.x);
+  const y = Math.min(a.y, b.y);
+  return { x, y, width: Math.max(a.x + a.width, b.x + b.width) - x, height: Math.max(a.y + a.height, b.y + b.height) - y };
+}
+
+/** Everything a shape paints (strokes, arrow heads, badge rims); `null` for
+ *  blur and spotlight, which only act on the image. */
+export function extent(s: Shape): Box | null {
+  switch (s.kind) {
+    case 'arrow': {
+      const g = arrowGeometry(s.a, s.b, s.width);
+      return union(grow(boxFromPoints(s.a, s.b), s.width / 2), pointsBox(g.head));
+    }
+    case 'line':
+      return grow(boxFromPoints(s.a, s.b), s.width / 2);
+    case 'pen':
+    case 'highlighter':
+      return grow(pointsBox(s.points), s.width / 2);
+    case 'rect':
+    case 'ellipse':
+      return s.fill ? s.box : grow(s.box, s.width / 2);
+    case 'step': {
+      const r = s.radius + Math.max(1, s.radius * 0.12) / 2;
+      return { x: s.at.x - r, y: s.at.y - r, width: 2 * r, height: 2 * r };
+    }
+    case 'text':
+      return s.box;
+    case 'blur':
+    case 'spotlight':
+      return null;
+  }
+}
+
+/** The canvas before cropping: the (padded) image, grown on each side an
+ *  annotation sticks out of, plus a margin; whole pixels. */
+export function canvasBox(doc: Doc): Box {
+  const pad = clampPadding(doc.padding);
+  const base = grow(imageBox(doc), pad);
+  let x1 = base.x;
+  let y1 = base.y;
+  let x2 = base.x + base.width;
+  let y2 = base.y + base.height;
+  for (const s of doc.shapes) {
+    const e = extent(s);
+    if (!e) continue;
+    if (e.x < x1) x1 = e.x - CANVAS_MARGIN;
+    if (e.y < y1) y1 = e.y - CANVAS_MARGIN;
+    if (e.x + e.width > x2) x2 = e.x + e.width + CANVAS_MARGIN;
+    if (e.y + e.height > y2) y2 = e.y + e.height + CANVAS_MARGIN;
+  }
+  x1 = Math.max(-CANVAS_LIMIT, Math.floor(x1));
+  y1 = Math.max(-CANVAS_LIMIT, Math.floor(y1));
+  x2 = Math.min(doc.width + CANVAS_LIMIT, Math.ceil(x2));
+  y2 = Math.min(doc.height + CANVAS_LIMIT, Math.ceil(y2));
+  return { x: x1, y: y1, width: x2 - x1, height: y2 - y1 };
+}
+
+/** What Copy, Save and Pin produce: the crop, else the whole canvas. */
+export const outputBox = (doc: Doc): Box => doc.crop ?? canvasBox(doc);
+
+/** Crop to `crop`, kept inside the canvas and rounded; `null` resets it. */
+export const setCrop = (doc: Doc, crop: Box | null): Doc => ({ ...doc, crop: crop && clampBox(crop, canvasBox({ ...doc, crop: null })) });
+
+export const setBackground = (doc: Doc, background: string | null): Doc => ({ ...doc, background });
+
+export const setPadding = (doc: Doc, padding: number): Doc => ({ ...doc, padding: clampPadding(padding) });
+
+export interface FlattenPlan {
+  width: number;
+  height: number;
+  /** Add to image coordinates to get output pixels. */
+  offsetX: number;
+  offsetY: number;
+  /** Fill behind the image; `null` = transparent. */
+  background: string | null;
+}
+
+export function flattenPlan(doc: Doc): FlattenPlan {
+  const out = outputBox(doc);
+  return { width: out.width, height: out.height, offsetX: 0 - out.x, offsetY: 0 - out.y, background: doc.background };
+}

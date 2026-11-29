@@ -14,7 +14,6 @@ import {
   removeShape,
   resize,
   serialize,
-  setCrop,
   stepNumber,
   styleFrom,
   translate,
@@ -65,13 +64,33 @@ describe('shapes', () => {
     expect(nextId(doc)).toBe('s5');
   });
 
-  it('clamps the crop to the image and rounds it', () => {
+  it('clamps a box to an area and rounds it', () => {
+    const area = { x: 0, y: 0, width: 100, height: 50 };
+    expect(clampBox({ x: -10.4, y: 20.6, width: 50, height: 100 }, area)).toEqual({ x: 0, y: 21, width: 40, height: 29 });
+    expect(clampBox({ x: 200, y: 0, width: 10, height: 10 }, area)).toBeNull();
     const doc = emptyDoc(100, 50);
-    expect(clampBox({ x: -10.4, y: 20.6, width: 50, height: 100 }, doc)).toEqual({ x: 0, y: 21, width: 40, height: 29 });
-    expect(clampBox({ x: 200, y: 0, width: 10, height: 10 }, doc)).toBeNull();
-    expect(setCrop(doc, { x: 10, y: 10, width: 20, height: 20 }).crop).toEqual({ x: 10, y: 10, width: 20, height: 20 });
     expect(isEmpty(doc)).toBe(true);
-    expect(isEmpty(setCrop(doc, { x: 10, y: 10, width: 20, height: 20 }))).toBe(false);
+    expect(isEmpty({ ...doc, crop: { x: 10, y: 10, width: 20, height: 20 } })).toBe(false);
+    expect(isEmpty({ ...doc, padding: 8 })).toBe(false);
+    expect(isEmpty({ ...doc, background: '#ffffff' })).toBe(false);
+  });
+
+  it('starts with a transparent, unpadded canvas', () => {
+    expect(emptyDoc(10, 10)).toMatchObject({ background: null, padding: 0 });
+  });
+
+  it('loads documents saved before the canvas settings existed', () => {
+    const old = JSON.stringify({ version: 1, width: 100, height: 50, shapes: [rect, arrow], crop: null });
+    expect(parseDoc(old, 100, 50)).toEqual({ ...addShape(addShape(emptyDoc(100, 50), rect), arrow) });
+    expect(parseDoc(old, 100, 50)).toMatchObject({ background: null, padding: 0 });
+  });
+
+  it('keeps valid canvas settings and drops broken ones', () => {
+    const doc = { ...emptyDoc(100, 50), background: '#112233', padding: 40 };
+    expect(parseDoc(serialize(doc), 100, 50)).toEqual(doc);
+    const broken = JSON.stringify({ ...doc, background: 'url(evil)', padding: 'lots' });
+    expect(parseDoc(broken, 100, 50)).toMatchObject({ background: null, padding: 0 });
+    expect(parseDoc(JSON.stringify({ ...doc, padding: 5000 }), 100, 50).padding).toBe(200);
   });
 
   it('round-trips through JSON and rejects mismatched documents', () => {

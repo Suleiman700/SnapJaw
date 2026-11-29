@@ -13,7 +13,7 @@ export const isStroke = (s: Shape): s is StrokeShape => 'points' in s;
 export const stepRadius = (fontSize: number): number => Math.round(fontSize * 0.75);
 
 export function emptyDoc(width: number, height: number): Doc {
-  return { version: 1, width, height, shapes: [], crop: null };
+  return { version: 1, width, height, shapes: [], crop: null, background: null, padding: 0 };
 }
 
 export function boxFromPoints(a: Point, b: Point): Box {
@@ -120,16 +120,14 @@ export const removeShape = (doc: Doc, id: string): Doc => ({
 
 export const findShape = (doc: Doc, id: string): Shape | undefined => doc.shapes.find((s) => s.id === id);
 
-/** `b` limited to the image and rounded to whole pixels; `null` if nothing is left. */
-export function clampBox(b: Box, doc: Doc): Box | null {
-  const x1 = Math.max(0, Math.round(b.x));
-  const y1 = Math.max(0, Math.round(b.y));
-  const x2 = Math.min(doc.width, Math.round(b.x + b.width));
-  const y2 = Math.min(doc.height, Math.round(b.y + b.height));
+/** `b` limited to `area` and rounded to whole pixels; `null` if nothing is left. */
+export function clampBox(b: Box, area: Box): Box | null {
+  const x1 = Math.max(area.x, Math.round(b.x));
+  const y1 = Math.max(area.y, Math.round(b.y));
+  const x2 = Math.min(area.x + area.width, Math.round(b.x + b.width));
+  const y2 = Math.min(area.y + area.height, Math.round(b.y + b.height));
   return x2 > x1 && y2 > y1 ? { x: x1, y: y1, width: x2 - x1, height: y2 - y1 } : null;
 }
-
-export const setCrop = (doc: Doc, crop: Box | null): Doc => ({ ...doc, crop: crop && clampBox(crop, doc) });
 
 /** 1-based position among the step badges, so numbers stay consecutive. */
 export function stepNumber(doc: Doc, id: string): number {
@@ -142,13 +140,18 @@ export function stepNumber(doc: Doc, id: string): number {
   return 0;
 }
 
-export const isEmpty = (doc: Doc): boolean => doc.shapes.length === 0 && doc.crop === null;
+export const isEmpty = (doc: Doc): boolean =>
+  doc.shapes.length === 0 && doc.crop === null && doc.background === null && doc.padding === 0;
+
+export const MAX_PADDING = 200;
+export const clampPadding = (p: number): number => Math.min(MAX_PADDING, Math.max(0, Math.round(p)));
 
 export const serialize = (doc: Doc): string => JSON.stringify(doc);
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const isPoint = (v: unknown): boolean => isObject(v) && isNum(v.x) && isNum(v.y);
+const isHex = (v: unknown): v is string => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v);
 const isBox = (v: unknown): v is Box => isObject(v) && isNum(v.x) && isNum(v.y) && isNum(v.width) && isNum(v.height);
 
 function isShape(v: unknown): v is Shape {
@@ -169,13 +172,22 @@ function isShape(v: unknown): v is Shape {
   }
 }
 
-/** A stored document for an image of `width`×`height`; anything unusable gives an empty one. */
+/** A stored document for an image of `width`×`height`; anything unusable gives an empty one.
+ *  Documents from before the canvas settings load with a transparent, unpadded canvas. */
 export function parseDoc(json: string | null, width: number, height: number): Doc {
   if (!json) return emptyDoc(width, height);
   try {
     const v: unknown = JSON.parse(json);
     if (isObject(v) && v.version === 1 && v.width === width && v.height === height && Array.isArray(v.shapes)) {
-      return { version: 1, width, height, shapes: v.shapes.filter(isShape), crop: isBox(v.crop) ? v.crop : null };
+      return {
+        version: 1,
+        width,
+        height,
+        shapes: v.shapes.filter(isShape),
+        crop: isBox(v.crop) ? v.crop : null,
+        background: isHex(v.background) ? v.background : null,
+        padding: isNum(v.padding) ? clampPadding(v.padding) : 0,
+      };
     }
   } catch {
     // fall through

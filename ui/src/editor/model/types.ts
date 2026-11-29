@@ -1,4 +1,5 @@
-// The editor's vector document. Coordinates are image pixels of the capture.
+// The editor's vector document. Coordinates are image pixels of the capture;
+// annotations may sit outside it (negative, or past width/height) and grow the canvas.
 // `Doc` is what the history stores as `annotations` (JSON) for re-editing.
 
 export interface Point {
@@ -75,8 +76,12 @@ export interface Doc {
   height: number;
   /** Bottom to top. */
   shapes: Shape[];
-  /** Output area; `null` = whole image. */
+  /** Output area; `null` = the whole canvas. May reach outside the image. */
   crop: Box | null;
+  /** Fill of the canvas around the image (`#rrggbb`); `null` = transparent. */
+  background: string | null;
+  /** Uniform space around the image, in image pixels (0–200). */
+  padding: number;
 }
 
 export type Handle = 'a' | 'b' | 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { Box, Shape } from './model/types';
-import { addShape, emptyDoc, setCrop } from './model/shapes';
-import { arrowGeometry, blurPlan, complementRects, intersect, layers, outputBox } from './render';
+import { arrowGeometry } from './model/arrow';
+import { addShape, emptyDoc } from './model/shapes';
+import { blurPlan, complementRects, intersect, layers } from './render';
 
 const area = (boxes: Box[]) => boxes.reduce((sum, b) => sum + b.width * b.height, 0);
 const overlaps = (a: Box, b: Box) => intersect(a, b) !== null;
@@ -49,9 +50,4 @@ describe('render helpers', () => {
     expect(l.marks.map((m) => m.id)).toEqual(['s3']);
   });
 
-  it('outputs the crop or the whole image', () => {
-    const doc = emptyDoc(100, 50);
-    expect(outputBox(doc)).toEqual({ x: 0, y: 0, width: 100, height: 50 });
-    expect(outputBox(setCrop(doc, { x: 5, y: 5, width: 10, height: 10 }))).toEqual({ x: 5, y: 5, width: 10, height: 10 });
-  });
 });

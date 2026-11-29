@@ -3,6 +3,8 @@
 // identity when flattening).
 
 import type { BlurMode, Box, Doc, Point, Shape } from './model/types';
+import { arrowGeometry } from './model/arrow';
+import { canvasBox, imageBox } from './model/canvas';
 import { bounds, handlePoints, stepNumber } from './model/shapes';
 import { FONT_FAMILY, LINE_HEIGHT, fontFor } from './model/style';
 import { toScreen, type View } from './model/viewport';
@@ -12,17 +14,6 @@ export const CROP_SHADE = 'rgba(0, 0, 0, 0.6)';
 export const SELECTION = '#0a84ff';
 
 type BlurShape = Extract<Shape, { kind: 'blur' }>;
-
-export function arrowGeometry(a: Point, b: Point, width: number): { shaftEnd: Point; head: [Point, Point, Point] } {
-  const angle = Math.atan2(b.y - a.y, b.x - a.x);
-  const length = Math.max(10, width * 4);
-  const spread = Math.PI / 7;
-  const left = { x: b.x - length * Math.cos(angle - spread), y: b.y - length * Math.sin(angle - spread) };
-  const right = { x: b.x - length * Math.cos(angle + spread), y: b.y - length * Math.sin(angle + spread) };
-  // Stop the shaft inside the head so its round cap does not poke through the tip.
-  const back = length * Math.cos(spread) * 0.9;
-  return { shaftEnd: { x: b.x - back * Math.cos(angle), y: b.y - back * Math.sin(angle) }, head: [b, left, right] };
-}
 
 export function intersect(a: Box, b: Box): Box | null {
   const x1 = Math.max(a.x, b.x);
@@ -75,9 +66,6 @@ export function layers(doc: Doc): Layers {
   return out;
 }
 
-export const outputBox = (doc: Doc): Box => doc.crop ?? { x: 0, y: 0, width: doc.width, height: doc.height };
-
-const imageBox = (doc: Doc): Box => ({ x: 0, y: 0, width: doc.width, height: doc.height });
 
 /** Everything in `doc` on top of the already-drawn capture. `scratch` is a spare canvas. */
 export function drawAnnotations(ctx: CanvasRenderingContext2D, base: CanvasImageSource, doc: Doc, scratch: HTMLCanvasElement): void {
@@ -211,7 +199,7 @@ function drawMark(ctx: CanvasRenderingContext2D, doc: Doc, s: Shape): void {
 export function drawCropShade(ctx: CanvasRenderingContext2D, doc: Doc, crop: Box, zoom: number): void {
   ctx.save();
   ctx.fillStyle = CROP_SHADE;
-  for (const r of complementRects(imageBox(doc), [crop])) ctx.fillRect(r.x, r.y, r.width, r.height);
+  for (const r of complementRects(canvasBox(doc), [crop])) ctx.fillRect(r.x, r.y, r.width, r.height);
   ctx.strokeStyle = '#ffffff';
   ctx.lineWidth = 1 / zoom;
   ctx.setLineDash([6 / zoom, 4 / zoom]);
@@ -236,5 +224,35 @@ export function drawSelection(ctx: CanvasRenderingContext2D, s: Shape, view: Vie
     ctx.fillRect(p.x - 4, p.y - 4, 8, 8);
     ctx.strokeRect(p.x - 4, p.y - 4, 8, 8);
   }
+  ctx.restore();
+}
+
+/** Two-tone tile that stands for transparency (editor view only). */
+export function checkerPattern(ctx: CanvasRenderingContext2D, cell: number, light: string, dark: string): CanvasPattern | null {
+  const tile = document.createElement('canvas');
+  tile.width = cell * 2;
+  tile.height = cell * 2;
+  const t = tile.getContext('2d')!;
+  t.fillStyle = light;
+  t.fillRect(0, 0, cell * 2, cell * 2);
+  t.fillStyle = dark;
+  t.fillRect(0, 0, cell, cell);
+  t.fillRect(cell, cell, cell, cell);
+  return ctx.createPattern(tile, 'repeat');
+}
+
+/** The canvas sheet under the image, in device pixels: a soft shadow, then the
+ *  background colour or the transparency checkerboard. */
+export function drawSheet(ctx: CanvasRenderingContext2D, rect: Box, fill: string | CanvasPattern, shadow: string, dpr: number): void {
+  ctx.save();
+  ctx.shadowColor = shadow;
+  ctx.shadowBlur = 28 * dpr;
+  ctx.shadowOffsetY = 8 * dpr;
+  ctx.fillStyle = '#808080';
+  ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
+  ctx.restore();
+  ctx.save();
+  ctx.fillStyle = fill;
+  ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
   ctx.restore();
 }

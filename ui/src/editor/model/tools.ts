@@ -1,7 +1,8 @@
 // Pointer gestures as pure state transitions: begin → drag* → end.
 
 import type { Box, Doc, Handle, Point, Shape, Style, Tool } from './types';
-import { addShape, boxFromPoints, findShape, hasBox, isSegment, isStroke, nextId, replaceShape, resize, setCrop, stepRadius, translate } from './shapes';
+import { addShape, boxFromPoints, findShape, hasBox, isSegment, isStroke, nextId, replaceShape, resize, stepRadius, translate } from './shapes';
+import { setCrop } from './canvas';
 import { handleHit, hitTest } from './hittest';
 import { HIGHLIGHTER_FACTOR, blurBlock } from './style';
 

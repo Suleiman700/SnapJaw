@@ -19,17 +19,18 @@
     removeShape,
     replaceShape,
     serialize,
-    setCrop,
     styleFrom,
   } from './model/shapes';
+  import { canvasBox, imageBox, setBackground, setCrop, setPadding } from './model/canvas';
   import { FONT_RANGE, WIDTH_RANGE, stepValue } from './model/slider';
   import { recall, remember, type ToolMemory } from './model/toolstyle';
   import { FONT_FAMILY, HIGHLIGHTER_FACTOR, defaultStyle, fontFor, layoutText, toHex } from './model/style';
   import { IDLE, begin, drag, end, preview, type Gesture } from './model/tools';
   import type { Doc, Point, Shape, Style, Tool } from './model/types';
   import { canRedo, canUndo, commit, commitFrom, live, redo, start, undo, type History } from './model/undo';
-  import { centered, fit, panBy, toImage, toScreen, zoomAt, type View } from './model/viewport';
-  import { drawAnnotations, drawCropShade, drawSelection } from './render';
+  import { centerBox, fitBox, panBy, toImage, toScreen, zoomAt, type View } from './model/viewport';
+  import { checkerPattern, drawAnnotations, drawCropShade, drawSelection, drawSheet, intersect } from './render';
+  import CanvasControl from './CanvasControl.svelte';
   import SidePanel from './SidePanel.svelte';
   import StyleBar from './StyleBar.svelte';
   import Toolbar from './Toolbar.svelte';
@@ -90,6 +91,9 @@
   let notesTimer = 0;
 
   const doc = $derived(hist.present);
+  const sheet = $derived(canvasBox(doc));
+  let canvasOpen = $state(false);
+  let checker: { key: string; pattern: CanvasPattern | null } | null = null;
   const selectedShape = $derived(selected ? (findShape(doc, selected) ?? null) : null);
 
   function schedule() {
@@ -134,27 +138,78 @@
     const ctx = canvas.getContext('2d')!;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, w, h);
+    let shown = preview(doc, gesture);
+    if (text?.id) shown = removeShape(shown, text.id);
+    // The canvas sheet: the image plus whatever annotations reach past it.
+    const box = canvasBox(shown);
+    const extended = box.x < 0 || box.y < 0 || box.width > init.width || box.height > init.height;
+    const sheetRect = deviceRect(box, dpr);
+    drawSheet(ctx, sheetRect, shown.background ?? checkerFill(ctx, dpr), themeColor('--sheet-shadow', 'rgba(0,0,0,0.3)'), dpr);
     ctx.setTransform(dpr * view.zoom, 0, 0, dpr * view.zoom, dpr * view.panX, dpr * view.panY);
     // Crisp pixels when zoomed in, smooth when zoomed out.
     ctx.imageSmoothingEnabled = view.zoom * dpr < 2;
     ctx.drawImage(base, 0, 0);
-    let shown = preview(doc, gesture);
-    if (text?.id) shown = removeShape(shown, text.id);
     drawAnnotations(ctx, base, shown, scratch);
     const crop = gesture.kind === 'crop' ? gesture.box : shown.crop;
     if (crop) drawCropShade(ctx, shown, crop, view.zoom);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    if (extended) {
+      // Where the capture ends, so the grown canvas reads as added space.
+      const r = deviceRect(imageBox(shown), dpr);
+      ctx.save();
+      ctx.strokeStyle = themeColor('--image-edge', 'rgba(128,128,128,0.6)');
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3 * dpr, 3 * dpr]);
+      ctx.strokeRect(r.x + 0.5, r.y + 0.5, r.width - 1, r.height - 1);
+      ctx.restore();
+    }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const sel = selected ? findShape(shown, selected) : undefined;
     // Every tool can grab shapes, so the selection shows with every tool.
     if (sel && !text) drawSelection(ctx, sel, view);
   }
 
+  /** An image-space box in whole device pixels. */
+  function deviceRect(b: { x: number; y: number; width: number; height: number }, dpr: number) {
+    const tl = toScreen(view, b.x, b.y);
+    const br = toScreen(view, b.x + b.width, b.y + b.height);
+    const x = Math.round(tl.x * dpr);
+    const y = Math.round(tl.y * dpr);
+    return { x, y, width: Math.round(br.x * dpr) - x, height: Math.round(br.y * dpr) - y };
+  }
+
+  function themeColor(name: string, fallback: string): string {
+    return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
+  }
+
+  function checkerFill(ctx: CanvasRenderingContext2D, dpr: number): CanvasPattern | string {
+    const light = themeColor('--checker-a', '#ffffff');
+    const dark = themeColor('--checker-b', '#e3e5e8');
+    const key = `${light}|${dark}|${dpr}`;
+    if (checker?.key !== key) checker = { key, pattern: checkerPattern(ctx, Math.round(8 * dpr), light, dark) };
+    return checker.pattern ?? light;
+  }
+
   function apply(next: Doc) {
     hist = commit(hist, next);
   }
 
+  /** A change from a control: `live` while a slider is dragged (no undo step),
+   *  then one step from where the drag began. */
+  function change(next: Doc, isLive = false) {
+    if (isLive) {
+      liveBase ??= doc;
+      hist = live(hist, next);
+    } else if (liveBase) {
+      hist = commitFrom(hist, liveBase, next);
+      liveBase = null;
+    } else {
+      apply(next);
+    }
+  }
+
   function fitView() {
-    if (init) view = fit(init.width, init.height, viewW, viewH, 1 / density);
+    if (init) view = fitBox(canvasBox(doc), viewW, viewH, 1 / density);
   }
 
   function local(e: MouseEvent): Point {
@@ -296,7 +351,7 @@
     }
     const current = selectedShape;
     if (!current) {
-      liveBase = null;
+      if (liveBase && !isLive) change(doc);
       return;
     }
     const shapePatch =
@@ -307,15 +362,7 @@
       next = { ...next, box: { ...next.box, width: lay.width, height: lay.height } };
     }
     const changed = JSON.stringify(next) !== JSON.stringify(current);
-    if (isLive) {
-      liveBase ??= doc;
-      if (changed) hist = live(hist, replaceShape(doc, next));
-    } else if (liveBase) {
-      hist = commitFrom(hist, liveBase, changed ? replaceShape(doc, next) : doc);
-      liveBase = null;
-    } else if (changed) {
-      apply(replaceShape(doc, next));
-    }
+    change(changed ? replaceShape(doc, next) : doc, isLive);
   }
 
   /** `[` / `]`: the stroke, or the text size for text and steps. */
@@ -378,7 +425,7 @@
         fitView();
         break;
       case 'zoomActual':
-        if (init) view = centered(1 / density, init.width, init.height, viewW, viewH);
+        if (init) view = centerBox(1 / density, canvasBox(doc), viewW, viewH);
         break;
       case 'escape':
         switch (escapeStep({ editingText: text !== null, gesture: gesture.kind !== 'idle', selected: selected !== null })) {
@@ -393,7 +440,8 @@
             selected = null;
             break;
           case 'close':
-            void requestClose();
+            if (canvasOpen) canvasOpen = false;
+            else void requestClose();
             break;
         }
         break;
@@ -412,6 +460,11 @@
   function onKeyDown(e: KeyboardEvent) {
     if (confirmDelete) return;
     const target = e.target as HTMLElement | null;
+    if (canvasOpen && e.key === 'Escape') {
+      e.preventDefault();
+      canvasOpen = false;
+      return;
+    }
     if (target?.closest('textarea, input, select')) {
       if (text && e.key === 'Escape') {
         e.preventDefault();
@@ -625,13 +678,21 @@
       historyOn={init?.historyId != null}
       {ocr}
       {onNotes}
-      onRecognize={() => api.ocrRecognize(doc.crop)}
+      onRecognize={() => api.ocrRecognize(doc.crop && intersect(doc.crop, imageBox(doc)))}
       onCopyText={(value) => api.copyText(value)}
     />
   {/if}
   <footer class="status">
     {#if init}
-      <span>{t('editor.status.size', { width: init.width, height: init.height })}</span>
+      <span>{t('editor.status.size', { width: (doc.crop ?? sheet).width, height: (doc.crop ?? sheet).height })}</span>
+      <CanvasControl
+        open={canvasOpen}
+        background={doc.background}
+        padding={doc.padding}
+        onToggle={() => (canvasOpen = !canvasOpen)}
+        onBackground={(bg) => change(setBackground(doc, bg))}
+        onPadding={(p, isLive) => change(setPadding(doc, p), isLive)}
+      />
       <span>{t('editor.status.zoom', { zoom: Math.round(view.zoom * density * 100) })}</span>
     {/if}
     <span class="message" role="status">{message}</span>

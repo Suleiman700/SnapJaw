@@ -1,4 +1,4 @@
-import type { Point } from './types';
+import type { Box, Point } from './types';
 
 /** Screen (CSS px, relative to the canvas) = image px × zoom + pan. */
 export interface View {
@@ -11,18 +11,6 @@ export const MIN_ZOOM = 0.05;
 export const MAX_ZOOM = 32;
 
 export const clampZoom = (z: number): number => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z));
-
-/** Whole image visible and centred; never larger than `maxZoom`. */
-export function fit(imgW: number, imgH: number, viewW: number, viewH: number, maxZoom: number, margin = 24): View {
-  const availW = Math.max(1, viewW - 2 * margin);
-  const availH = Math.max(1, viewH - 2 * margin);
-  const zoom = clampZoom(Math.min(availW / imgW, availH / imgH, maxZoom));
-  return centered(zoom, imgW, imgH, viewW, viewH);
-}
-
-export function centered(zoom: number, imgW: number, imgH: number, viewW: number, viewH: number): View {
-  return { zoom, panX: (viewW - imgW * zoom) / 2, panY: (viewH - imgH * zoom) / 2 };
-}
 
 export const toImage = (v: View, sx: number, sy: number): Point => ({
   x: (sx - v.panX) / v.zoom,
@@ -42,3 +30,26 @@ export function zoomAt(v: View, factor: number, sx: number, sy: number): View {
 }
 
 export const panBy = (v: View, dx: number, dy: number): View => ({ ...v, panX: v.panX + dx, panY: v.panY + dy });
+
+/** Room kept free around a fitted canvas (screen px). */
+export interface Inset {
+  top: number;
+  side: number;
+}
+
+/** `box` (image px) whole and centred in the free area; never above `maxZoom`. */
+export function fitBox(box: Box, viewW: number, viewH: number, maxZoom: number, inset: Inset = { top: 24, side: 24 }): View {
+  const availW = Math.max(1, viewW - 2 * inset.side);
+  const availH = Math.max(1, viewH - inset.top - inset.side);
+  const zoom = clampZoom(Math.min(availW / box.width, availH / box.height, maxZoom));
+  return {
+    zoom,
+    panX: (viewW - box.width * zoom) / 2 - box.x * zoom,
+    panY: inset.top + (availH - box.height * zoom) / 2 - box.y * zoom,
+  };
+}
+
+/** `box` centred in the view at `zoom`. */
+export function centerBox(zoom: number, box: Box, viewW: number, viewH: number): View {
+  return { zoom, panX: (viewW - box.width * zoom) / 2 - box.x * zoom, panY: (viewH - box.height * zoom) / 2 - box.y * zoom };
+}
