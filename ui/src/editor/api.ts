@@ -59,6 +59,8 @@ export const close = (annotations: string | null, notes: string, parts: number[]
 export const addCapture = (mode: AddMode) => invoke<void>('editor_add_capture', { mode });
 export const ocrStatus = () => invoke<OcrStatus>('ocr_status');
 export const ocrRecognize = (area: Box | null) => invoke<string>('ocr_recognize', { area });
+/** Where the text is in `area` of the capture (image pixels; word or line boxes). */
+export const ocrBoxes = (area: Box) => invoke<Box[]>('ocr_boxes', { area });
 /** Recognise text in a flattened PNG (a document with added captures). */
 export const ocrRecognizePng = (png: Uint8Array) => invoke<string>('ocr_recognize_png', png);
 export const copyText = (text: string) => invoke<void>('copy_text', { text });

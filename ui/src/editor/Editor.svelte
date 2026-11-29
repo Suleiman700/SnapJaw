@@ -12,6 +12,7 @@
   import {
     addShape,
     applyStyle,
+    clampBox,
     emptyDoc,
     findShape,
     isEmpty,
@@ -24,12 +25,14 @@
   } from './model/shapes';
   import { canvasBox, imageBox, outputScale, setBackground, setCrop, setPadding } from './model/canvas';
   import { addImage, isImage, keepParts, partsInUse } from './model/images';
-  import { FONT_RANGE, WIDTH_RANGE, stepValue } from './model/slider';
-  import { recall, remember, type ToolMemory } from './model/toolstyle';
+  import { BLUR_RANGE, FONT_RANGE, PIXEL_RANGE, WIDTH_RANGE, stepValue } from './model/slider';
+  import { recall, remember, toolFor, type ToolMemory } from './model/toolstyle';
+  import { effectKey } from './model/effects';
+  import { eraseSpots, ringMedian, type PixelSource } from './model/erase';
   import { FONT_FAMILY, HIGHLIGHTER_FACTOR, defaultStyle, fontFor, layoutText, toHex } from './model/style';
   import { LOUPE_CELLS, LOUPE_ZOOM, colorValue, loupeCells, loupePlacement } from './model/picker';
-  import { IDLE, begin, draftOutline, drag, end, preview, type Gesture } from './model/tools';
-  import type { Doc, Point, Shape, Style, Tool } from './model/types';
+  import { IDLE, begin, draftOutline, drag, end, preview, textEraseArea, type Gesture } from './model/tools';
+  import type { Box, Doc, EffectMode, Point, Shape, Style, Tool } from './model/types';
   import { canRedo, canUndo, commit, commitFrom, live, redo, start, undo, type History } from './model/undo';
   import { centerBox, fitBox, panBy, toImage, toScreen, zoomAt, type View } from './model/viewport';
   import { checkerPattern, drawAnnotations, drawCropShade, drawDraftOutline, drawPixels, drawSelection, drawSheet, intersect, type Pixels } from './render';
@@ -106,6 +109,11 @@
   const sheet = $derived(canvasBox(doc));
   let canvasOpen = $state(false);
   let addOpen = $state(false);
+  let effectsOpen = $state(false);
+  /** An "Erase text" area whose text is being found (outlined meanwhile). */
+  let finding = $state<Box | null>(null);
+  /** Automatic erase fills by area: sampling reads the capture's pixels. */
+  const fillCache = new Map<string, string>();
   /** An "Add capture" is running (the window is hidden meanwhile). */
   let adding = false;
   let checker: { key: string; pattern: CanvasPattern | null } | null = null;
@@ -121,7 +129,7 @@
 
   $effect(() => {
     // Redraw whenever what is shown changes.
-    void [doc, selected, view, viewW, viewH, tool, text];
+    void [doc, selected, view, viewW, viewH, tool, text, finding];
     schedule();
   });
 
@@ -168,7 +176,7 @@
     drawPixels(ctx, pixels()!, shown);
     drawAnnotations(ctx, pixels()!, shown, scratch);
     // The live blur or spotlight, plus its outline while it is being drawn.
-    const draft = draftOutline(gesture);
+    const draft = draftOutline(gesture) ?? finding;
     if (draft) drawDraftOutline(ctx, draft, view.zoom);
     const crop = gesture.kind === 'crop' ? gesture.box : shown.crop;
     if (crop) drawCropShade(ctx, shown, crop, view.zoom);
@@ -191,7 +199,27 @@
 
   /** The capture and the captures added to it (`null` until loaded). */
   function pixels(): Pixels | null {
-    return base ? { base, parts } : null;
+    return base ? { base, parts, autoFill } : null;
+  }
+
+  /** The original capture's pixels, for erase colours (never the annotations). */
+  function baseSource(): PixelSource | null {
+    if (!base) return null;
+    const ctx = base.getContext('2d')!;
+    return { width: base.width, height: base.height, read: (b) => ctx.getImageData(b.x, b.y, b.width, b.height).data };
+  }
+
+  /** The capture's colour around `box`, for erase areas with an automatic fill. */
+  function autoFill(box: Box): string {
+    const key = `${box.x},${box.y},${box.width},${box.height}`;
+    let color = fillCache.get(key);
+    if (color === undefined) {
+      const src = baseSource();
+      color = (src && ringMedian(src, box)) || '#ffffff';
+      if (fillCache.size > 256) fillCache.clear();
+      fillCache.set(key, color);
+    }
+    return color;
   }
 
   /** An image-space box in whole device pixels. */
@@ -247,6 +275,7 @@
     if (!base || !canvas) return;
     canvasOpen = false;
     addOpen = false;
+    effectsOpen = false;
     if (text) {
       commitText();
       return;
@@ -365,6 +394,13 @@
       return;
     }
     if (gesture.kind === 'idle') return;
+    const eraseArea = textEraseArea(gesture);
+    if (eraseArea) {
+      gesture = IDLE;
+      void eraseText(eraseArea);
+      schedule();
+      return;
+    }
     const r = end(doc, gesture);
     gesture = IDLE;
     if (r) {
@@ -372,6 +408,40 @@
       selected = r.selected;
     }
     schedule();
+  }
+
+  /** "Erase text": find the text in `area` and fill each piece of it with the
+   *  colour around it. Nothing is erased when no text is found. */
+  async function eraseText(area: Box) {
+    if (finding) return;
+    const box = clampBox(area, imageBox(doc));
+    if (!box) {
+      message = t('editor.eraseText.outside');
+      return;
+    }
+    if (!ocr.available) {
+      message = ocr.message ?? t('editor.ocrUnavailable');
+      return;
+    }
+    finding = box;
+    message = t('editor.eraseText.finding');
+    try {
+      const found = await api.ocrBoxes(box);
+      const src = baseSource();
+      const spots = src ? eraseSpots(src, found, box) : [];
+      if (spots.length === 0) {
+        message = t('editor.eraseText.none');
+        return;
+      }
+      const shape: Shape = { id: nextId(doc), kind: 'erasetext', box, spots };
+      apply(addShape(doc, shape));
+      selected = shape.id;
+      message = t('editor.eraseText.done');
+    } catch (err) {
+      message = t('common.failed', { reason: String(err) });
+    } finally {
+      finding = null;
+    }
   }
 
   function onDoubleClick(e: MouseEvent) {
@@ -428,7 +498,7 @@
 
   function setStyle(patch: Partial<Style>, isLive = false) {
     style = { ...style, ...patch };
-    const owner = selectedShape && selectedShape.kind !== 'image' ? selectedShape.kind : tool;
+    const owner = selectedShape && selectedShape.kind !== 'image' ? toolFor(selectedShape.kind) : tool;
     toolMemory = remember(toolMemory, owner, patch);
     if (text) {
       if (patch.color) text.color = patch.color;
@@ -448,16 +518,31 @@
     }
     const changed = JSON.stringify(next) !== JSON.stringify(current);
     change(changed ? replaceShape(doc, next) : doc, isLive);
+    // A blur area keeps its strength when its mode changes: show it.
+    if (next.kind === 'blur') style = styleFrom(next, style);
   }
 
-  /** `[` / `]`: the stroke, or the text size for text and steps. */
+  /** `[` / `]`: the stroke, the text size for text and steps, or the strength
+   *  of blur and pixelate. */
   function stepSize(dir: 1 | -1) {
     const kind = selectedShape?.kind ?? tool;
     if (kind === 'text' || kind === 'step') setStyle({ fontSize: stepValue(style.fontSize, dir, FONT_RANGE) });
-    else setStyle({ width: stepValue(style.width, dir, WIDTH_RANGE) });
+    else if (toolFor(kind) === 'blur') {
+      if (style.effect === 'blur') setStyle({ blurRadius: stepValue(style.blurRadius, dir, BLUR_RANGE) });
+      else if (style.effect === 'pixelate') setStyle({ pixelSize: stepValue(style.pixelSize, dir, PIXEL_RANGE) });
+    } else setStyle({ width: stepValue(style.width, dir, WIDTH_RANGE) });
+  }
+
+  /** The effects tool drawing `mode` (menu, shortcut). Leaves shapes as they are. */
+  function chooseEffect(mode: EffectMode) {
+    effectsOpen = false;
+    setTool('blur');
+    if (selectedShape && toolFor(selectedShape.kind) === 'blur') selected = null;
+    style = { ...style, effect: mode };
   }
 
   function setTool(next: Tool) {
+    effectsOpen = false;
     commitText();
     if (next !== tool) style = recall(toolMemory, next, style, defaults);
     tool = next;
@@ -494,7 +579,8 @@
   function run(cmd: Command) {
     switch (cmd.kind) {
       case 'tool':
-        setTool(cmd.tool);
+        if (cmd.tool === 'blur') chooseEffect(effectKey(tool, style.effect));
+        else setTool(cmd.tool);
         break;
       case 'undo':
         if (canUndo(hist)) {
@@ -544,7 +630,8 @@
             selected = null;
             break;
           case 'close':
-            if (canvasOpen) canvasOpen = false;
+            if (effectsOpen) effectsOpen = false;
+            else if (canvasOpen) canvasOpen = false;
             else void requestClose();
             break;
         }
@@ -599,10 +686,11 @@
   function onKeyDown(e: KeyboardEvent) {
     if (confirmDelete) return;
     const target = e.target as HTMLElement | null;
-    if ((canvasOpen || addOpen) && e.key === 'Escape') {
+    if ((canvasOpen || addOpen || effectsOpen) && e.key === 'Escape') {
       e.preventDefault();
       canvasOpen = false;
       addOpen = false;
+      effectsOpen = false;
       return;
     }
     if (target?.closest('textarea, input, select')) {
@@ -796,8 +884,18 @@
     onAction={(a) => void act(a)}
     onTogglePanel={() => (panelOpen = !panelOpen)}
     {addOpen}
-    onToggleAdd={() => (addOpen = !addOpen)}
+    onToggleAdd={() => {
+      addOpen = !addOpen;
+      effectsOpen = false;
+    }}
     onAdd={(mode) => void addCapture(mode)}
+    effect={style.effect}
+    {effectsOpen}
+    onToggleEffects={() => {
+      effectsOpen = !effectsOpen;
+      addOpen = false;
+    }}
+    onEffect={chooseEffect}
   />
   <div class="work">
   <div class="jaw">

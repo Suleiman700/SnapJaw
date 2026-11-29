@@ -14,8 +14,8 @@
     label: string;
     value: number;
     range: Range;
-    /** What the swatch next to the track shows: a stroke or a letter. */
-    preview: 'stroke' | 'text';
+    /** What the swatch next to the track shows: a stroke, a letter or a block. */
+    preview: 'stroke' | 'text' | 'block';
     color: string;
     /** Image pixels per screen point, so the preview shows the size at 100 %. */
     density: number;
@@ -53,6 +53,8 @@
   <span class="preview" aria-hidden="true">
     {#if preview === 'stroke'}
       <span class="stroke" style="block-size: {Math.min(22, shown)}px; background: {color}"></span>
+    {:else if preview === 'block'}
+      <span class="block" style="inline-size: {Math.min(22, shown)}px; block-size: {Math.min(22, shown)}px"></span>
     {:else}
       <span class="glyph" style="font-size: {Math.min(26, Math.max(9, shown))}px; color: {color}">Aa</span>
     {/if}
@@ -90,6 +92,14 @@
     inline-size: 20px;
     min-block-size: 1px;
     border-radius: 999px;
+  }
+
+  .block {
+    display: block;
+    min-inline-size: 2px;
+    min-block-size: 2px;
+    border-radius: 2px;
+    background: var(--text-muted);
   }
 
   .glyph {

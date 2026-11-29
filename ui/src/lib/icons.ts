@@ -9,7 +9,11 @@ export const ICONS = {
   highlighter: 'M9 15l-3-3 8.5-8.5 3 3zM6 12l-2 5.5 2.5 2.5L12 18M14 20h6',
   text: 'M5.5 7V4.5h13V7M12 4.5v15M9 19.5h6',
   step: 'M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17zM10.2 9.4L12.6 8v8',
-  blur: 'M4 4h16v16H4z',
+  blur: 'M12 3.5c-3.3 4.3-5.5 7.4-5.5 10.3a5.5 5.5 0 0 0 11 0c0-2.9-2.2-6-5.5-10.3zM9.3 14.3a2.8 2.8 0 0 0 2.4 2.6',
+  pixelate: 'M4 4h16v16H4z',
+  erase: 'M14.6 4.6a2 2 0 0 1 2.8 0l2 2a2 2 0 0 1 0 2.8L11 17.8H7.2l-2.6-2.6a2 2 0 0 1 0-2.8zM9.4 9.8l4.8 4.8M11 20h9',
+  eraseText: 'M3.5 6.5v-2h11v2M9 4.5v11M7 15.5h4M16.8 12.2a1.4 1.4 0 0 1 2 0l1 1a1.4 1.4 0 0 1 0 2L16 19h-2.4l-1.4-1.4a1.4 1.4 0 0 1 0-2z',
+  chevron: 'M8 10l4 4 4-4',
   spotlight: 'M3.5 5h17v14h-17zM12 8.5a3.5 3.5 0 1 0 0 7a3.5 3.5 0 1 0 0-7z',
   crop: 'M7 3v14h14M3 7h14v14',
   picker: 'M14.8 4.2l5 5-2.6 2.6-5-5zM13.2 8.8L5 17v3h3l8.2-8.2',
@@ -45,7 +49,7 @@ export const ICONS = {
 
 /** Solid parts drawn on top of the stroked path. */
 export const ICON_FILLS: Partial<Record<keyof typeof ICONS, string>> = {
-  blur: 'M4 4h4v4H4zM12 4h4v4h-4zM8 8h4v4H8zM16 8h4v4h-4zM4 12h4v4H4zM12 12h4v4h-4zM8 16h4v4H8zM16 16h4v4h-4z',
+  pixelate: 'M4 4h4v4H4zM12 4h4v4h-4zM8 8h4v4H8zM16 8h4v4h-4zM4 12h4v4H4zM12 12h4v4h-4zM8 16h4v4H8zM16 16h4v4h-4z',
   headPlain: 'M20 4l-1.8 8.2-6.4-6.4z',
   headFat: 'M4.2 19.8l-.4-1.6 9.4-9.4-1.6-1.6L20 4l-3.2 8.4-1.6-1.6-9.4 9.4z',
   headDouble: 'M20 4l-1.6 7.2-5.6-5.6zM4 20l1.6-7.2 5.6 5.6z',

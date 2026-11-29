@@ -4,8 +4,9 @@
   import { tooltip } from '../lib/tooltip';
   import type { AddMode, EditorAction } from './api';
   import AddCaptureMenu from './AddCaptureMenu.svelte';
+  import EffectsTool from './EffectsTool.svelte';
   import { TOOL_KEYS } from './model/keymap';
-  import type { Tool } from './model/types';
+  import type { EffectMode, Tool } from './model/types';
   import IconButton from './IconButton.svelte';
 
   let {
@@ -23,6 +24,10 @@
     addOpen,
     onToggleAdd,
     onAdd,
+    effect,
+    effectsOpen,
+    onToggleEffects,
+    onEffect,
   }: {
     tool: Tool;
     busy: boolean;
@@ -38,6 +43,11 @@
     addOpen: boolean;
     onToggleAdd: () => void;
     onAdd: (mode: AddMode) => void;
+    /** The effects tool's current effect. */
+    effect: EffectMode;
+    effectsOpen: boolean;
+    onToggleEffects: () => void;
+    onEffect: (mode: EffectMode) => void;
   } = $props();
 
   // Tool families: pointer, shapes, freehand and labels, effects, frame and colour.
@@ -54,7 +64,19 @@
     {#each GROUPS as group, g (g)}
       {#if g > 0}<span class="rule" aria-hidden="true"></span>{/if}
       {#each group as x (x)}
-        <IconButton icon={x} label={toolLabel(x)} keys={keyOf[x]} pressed={tool === x} onclick={() => onTool(x)} />
+        {#if x === 'blur'}
+          <EffectsTool
+            mode={effect}
+            active={tool === 'blur'}
+            open={effectsOpen}
+            keys={keyOf[x]}
+            onSelect={() => onTool('blur')}
+            onToggle={onToggleEffects}
+            onPick={onEffect}
+          />
+        {:else}
+          <IconButton icon={x} label={toolLabel(x)} keys={keyOf[x]} pressed={tool === x} onclick={() => onTool(x)} />
+        {/if}
       {/each}
     {/each}
     <span class="rule" aria-hidden="true"></span>

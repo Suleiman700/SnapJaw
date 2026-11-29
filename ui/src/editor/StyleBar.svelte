@@ -3,9 +3,10 @@
   import { tooltip } from '../lib/tooltip';
   import type { IconName } from '../lib/icons';
   import { ARROW_HEADS, type ArrowHead } from './model/arrow';
-  import { FONT_RANGE, WIDTH_RANGE } from './model/slider';
+  import { EFFECT_MODES } from './model/effects';
+  import { FONT_RANGE, WIDTH_RANGE, strengthRange } from './model/slider';
   import { PALETTE } from './model/style';
-  import type { BlurMode, Shape, Style, Tool } from './model/types';
+  import type { EffectMode, Shape, Style, Tool } from './model/types';
   import IconButton from './IconButton.svelte';
   import SizeSlider from './SizeSlider.svelte';
 
@@ -47,8 +48,20 @@
     none: 'editor.style.head.none',
   } as const;
 
+  const EFFECT_LABEL = {
+    blur: 'editor.effect.blur',
+    pixelate: 'editor.effect.pixelate',
+    erase: 'editor.effect.erase',
+    eraseText: 'editor.effect.eraseText',
+  } as const;
+
   // The selected shape's controls win over the tool's.
   const kind = $derived<string>(selected?.kind ?? tool);
+  /** The effect being drawn or the selected effect's (`null`: not an effect). */
+  const fx = $derived<EffectMode | null>(kind === 'blur' || kind === 'erase' || kind === 'erasetext' ? style.effect : null);
+  /** A selected blur area switches between blur and pixelate only. */
+  const modes = $derived<EffectMode[]>(selected ? (selected.kind === 'blur' ? ['blur', 'pixelate'] : []) : EFFECT_MODES);
+  const strength = $derived(fx === 'blur' ? style.blurRadius : style.pixelSize);
   const custom = $derived(!PALETTE.includes(style.color.toLowerCase()));
   // A filled shape has no stroke to size.
   const showWidth = $derived(WIDTH.includes(kind) && !(FILL.includes(kind) && style.fill));
@@ -120,13 +133,66 @@
     </div>
   {/if}
 
-  {#if kind === 'blur'}
+  {#if fx && modes.length > 0}
     <div class="section seg" role="radiogroup" aria-label={t('editor.style.effect')}>
-      {#each [['pixelate', 'editor.style.pixelate'], ['blur', 'editor.style.blur']] as const as [mode, label] (mode)}
-        <button type="button" role="radio" aria-checked={style.blurMode === mode} onclick={() => onStyle({ blurMode: mode as BlurMode })}>
-          {t(label)}
+      {#each modes as m (m)}
+        <button type="button" role="radio" aria-checked={fx === m} onclick={() => onStyle({ effect: m })}>
+          {t(EFFECT_LABEL[m])}
         </button>
       {/each}
+    </div>
+  {/if}
+
+  {#if fx === 'blur' || fx === 'pixelate'}
+    <div class="section">
+      <SizeSlider
+        label={t(fx === 'blur' ? 'editor.style.radius' : 'editor.style.blockSize')}
+        value={strength}
+        range={strengthRange(fx)}
+        preview="block"
+        color={style.color}
+        {density}
+        onlive={(v) => onStyle(fx === 'blur' ? { blurRadius: v } : { pixelSize: v }, true)}
+        oncommit={(v) => onStyle(fx === 'blur' ? { blurRadius: v } : { pixelSize: v })}
+      />
+    </div>
+  {/if}
+
+  {#if fx === 'erase'}
+    <div class="section" role="radiogroup" aria-label={t('editor.style.eraseFill')}>
+      <span class="hint">{t('editor.style.eraseFill')}</span>
+      <button
+        class="chip"
+        type="button"
+        role="radio"
+        aria-checked={style.eraseFill === null}
+        onclick={() => onStyle({ eraseFill: null })}
+        use:tooltip={{ label: t('editor.style.fillAutoTip') }}
+      >
+        {t('editor.style.fillAuto')}
+      </button>
+      <label
+        class="swatch custom"
+        class:on={style.eraseFill !== null}
+        style:--c={style.eraseFill ?? undefined}
+        use:tooltip={{ label: t('editor.style.fillCustom') }}
+      >
+        <input
+          type="color"
+          value={style.eraseFill ?? '#ffffff'}
+          aria-label={t('editor.style.fillCustom')}
+          onchange={(e) => onStyle({ eraseFill: e.currentTarget.value })}
+        />
+      </label>
+    </div>
+    {#if !selected}
+      <div class="section"><span class="hint">{t('editor.style.eraseHint')}</span></div>
+    {/if}
+  {/if}
+
+  {#if fx === 'eraseText'}
+    <div class="section">
+      <span class="hint">{t(selected ? 'editor.style.erasedTextHint' : 'editor.style.eraseTextHint')}</span>
     </div>
   {/if}
 
@@ -284,13 +350,31 @@
     border-end-start-radius: 8px;
   }
 
-  .seg button:last-child {
+  .seg button + button {
     border-inline-start: none;
+  }
+
+  .seg button:last-child {
     border-start-end-radius: 8px;
     border-end-end-radius: 8px;
   }
 
   .seg button[aria-checked='true'] {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--accent-text);
+  }
+
+  .chip {
+    min-block-size: 24px;
+    padding-inline: 10px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: transparent;
+    font-size: 12px;
+  }
+
+  .chip[aria-checked='true'] {
     border-color: var(--accent);
     background: var(--accent);
     color: var(--accent-text);
