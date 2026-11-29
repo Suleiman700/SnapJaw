@@ -1,0 +1,100 @@
+name: Release (macOS)
+
+# Builds a universal (Apple silicon + Intel) DMG and attaches it, with a SHA-256
+# checksum, to the GitHub Release for the tag. No Apple Developer certificate:
+# the app is signed ad hoc and not notarized.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.1.0). Created at this commit if it does not exist.'
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - name: Check the tag
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]] || { echo "not a version tag: $TAG" >&2; exit 1; }
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install pnpm
+        run: npm install -g pnpm@11
+
+      - name: Install Rust (both macOS targets)
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - run: pnpm install --frozen-lockfile
+
+      # The Tauri crate embeds ui/dist at compile time, so build the UI first.
+      - run: pnpm build
+
+      - name: Build universal DMG (ad-hoc signed)
+        env:
+          # "-" = ad-hoc signature; Tauri signs the .app before it packs the DMG.
+          APPLE_SIGNING_IDENTITY: '-'
+        run: pnpm tauri build --target universal-apple-darwin --bundles dmg
+
+      - name: Verify the DMG and write its checksum
+        id: dmg
+        run: |
+          set -euo pipefail
+          dir=target/universal-apple-darwin/release/bundle/dmg
+          dmg=$(ls "$dir"/*.dmg | head -n 1)
+          name=$(basename "$dmg")
+          echo "Built $dmg"
+          mnt=$(mktemp -d)
+          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg"
+          app="$mnt/SnapJaw.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -dv "$app" 2>&1 | tee /tmp/sig.txt
+          grep -q '^Identifier=org.snapjaw.desktop$' /tmp/sig.txt
+          lipo -archs "$app/Contents/MacOS/"* | tee /dev/stderr | grep -q 'x86_64 arm64\|arm64 x86_64'
+          hdiutil detach "$mnt"
+          (cd "$dir" && shasum -a 256 "$name" > "$name.sha256")
+          cat "$dir/$name.sha256"
+          echo "dmg=$dir/$name" >> "$GITHUB_OUTPUT"
+
+      - name: Create or update the GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DMG: ${{ steps.dmg.outputs.dmg }}
+        run: |
+          set -euo pipefail
+          cat > notes.md <<'EOF'
+          **Unsigned build.** SnapJaw is signed ad hoc and not notarized by Apple, so macOS
+          blocks the first launch: right-click SnapJaw in Applications → **Open** → **Open**,
+          or run `xattr -dr com.apple.quarantine /Applications/SnapJaw.app` once.
+          Then grant Screen Recording (and Accessibility for scrolling capture and pausing media).
+
+          Verify the download: `shasum -a 256 -c <file>.dmg.sha256`
+          EOF
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$DMG" "$DMG.sha256" --clobber
+          else
+            gh release create "$TAG" "$DMG" "$DMG.sha256" \
+              --title "SnapJaw ${TAG#v}" \
+              --target "$GITHUB_SHA" \
+              --notes-file notes.md \
+              --generate-notes
+          fi
