@@ -221,6 +221,7 @@
 
   function onPointerDown(e: PointerEvent) {
     if (!base || !canvas) return;
+    canvasOpen = false;
     if (text) {
       commitText();
       return;
