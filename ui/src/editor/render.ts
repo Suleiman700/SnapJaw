@@ -227,6 +227,20 @@ function drawMark(ctx: CanvasRenderingContext2D, doc: Doc, s: Shape): void {
   ctx.restore();
 }
 
+/** A two-tone dashed outline of an area being drawn, readable on any
+ *  background (editor view only, not flattened). */
+export function drawDraftOutline(ctx: CanvasRenderingContext2D, box: Box, zoom: number): void {
+  ctx.save();
+  ctx.lineWidth = 1 / zoom;
+  ctx.setLineDash([5 / zoom, 4 / zoom]);
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.7)';
+  ctx.strokeRect(box.x, box.y, box.width, box.height);
+  ctx.lineDashOffset = 4.5 / zoom;
+  ctx.strokeStyle = '#ffffff';
+  ctx.strokeRect(box.x, box.y, box.width, box.height);
+  ctx.restore();
+}
+
 /** Dim everything outside `crop` and outline it (editor view only, not flattened). */
 export function drawCropShade(ctx: CanvasRenderingContext2D, doc: Doc, crop: Box, zoom: number): void {
   ctx.save();

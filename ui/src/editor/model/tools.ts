@@ -164,3 +164,10 @@ export function preview(doc: Doc, g: Gesture): Doc {
       return doc;
   }
 }
+
+/** The area of a blur or spotlight being drawn, outlined while dragging: the
+ *  effect alone can be invisible (a blur over a flat area). */
+export function draftOutline(g: Gesture): Box | null {
+  if (g.kind !== 'create') return null;
+  return g.shape.kind === 'blur' || g.shape.kind === 'spotlight' ? g.shape.box : null;
+}

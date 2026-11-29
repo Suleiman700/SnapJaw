@@ -26,11 +26,11 @@
   import { FONT_RANGE, WIDTH_RANGE, stepValue } from './model/slider';
   import { recall, remember, type ToolMemory } from './model/toolstyle';
   import { FONT_FAMILY, HIGHLIGHTER_FACTOR, defaultStyle, fontFor, layoutText, toHex } from './model/style';
-  import { IDLE, begin, drag, end, preview, type Gesture } from './model/tools';
+  import { IDLE, begin, draftOutline, drag, end, preview, type Gesture } from './model/tools';
   import type { Doc, Point, Shape, Style, Tool } from './model/types';
   import { canRedo, canUndo, commit, commitFrom, live, redo, start, undo, type History } from './model/undo';
   import { centerBox, fitBox, panBy, toImage, toScreen, zoomAt, type View } from './model/viewport';
-  import { checkerPattern, drawAnnotations, drawCropShade, drawPixels, drawSelection, drawSheet, intersect, type Pixels } from './render';
+  import { checkerPattern, drawAnnotations, drawCropShade, drawDraftOutline, drawPixels, drawSelection, drawSheet, intersect, type Pixels } from './render';
   import CanvasControl from './CanvasControl.svelte';
   import IconButton from './IconButton.svelte';
   import SidePanel from './SidePanel.svelte';
@@ -159,6 +159,9 @@
     ctx.imageSmoothingEnabled = view.zoom * dpr < 2;
     drawPixels(ctx, pixels()!, shown);
     drawAnnotations(ctx, pixels()!, shown, scratch);
+    // The live blur or spotlight, plus its outline while it is being drawn.
+    const draft = draftOutline(gesture);
+    if (draft) drawDraftOutline(ctx, draft, view.zoom);
     const crop = gesture.kind === 'crop' ? gesture.box : shown.crop;
     if (crop) drawCropShade(ctx, shown, crop, view.zoom);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
