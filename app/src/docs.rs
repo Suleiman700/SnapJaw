@@ -1,5 +1,6 @@
 //! Captures open in an editor or the preview ("docs"), kept in memory by id. The
-//! editor gets the pixels over `snapjaw://localhost/doc/<id>/image`.
+//! editor gets the pixels over `snapjaw://localhost/doc/<id>/image`, and those of
+//! captures added to it over `.../doc/<id>/part/<number>`.
 
 use crate::state::lock;
 use image::RgbaImage;
@@ -29,6 +30,23 @@ pub struct Doc {
     pub history_pending: bool,
     /// When the doc was created, for latency logs.
     pub created: Instant,
+    /// The capture's pixels per desktop unit, when known (not for history items).
+    pub scale: Option<f64>,
+    /// Captures added in the editor ("Add capture"), by number.
+    pub parts: Vec<DocPart>,
+    /// The number the next added capture gets (above any its history entry used).
+    pub next_part: u32,
+}
+
+/// A capture added to a doc in the editor.
+pub struct DocPart {
+    /// The number the annotation document refers to it by.
+    pub key: u32,
+    pub image: Arc<RgbaImage>,
+    /// Pixels per desktop unit, when known.
+    pub scale: Option<f64>,
+    /// Already stored in the doc's history entry.
+    pub stored: bool,
 }
 
 impl Doc {
@@ -42,6 +60,37 @@ impl Doc {
             notes: String::new(),
             history_pending: false,
             created: Instant::now(),
+            scale: None,
+            parts: Vec::new(),
+            next_part: 1,
+        }
+    }
+
+    /// Add a capture; returns its number.
+    pub fn add_part(&mut self, image: Arc<RgbaImage>, scale: Option<f64>) -> u32 {
+        let key = self.next_part.max(1);
+        self.next_part = key + 1;
+        self.parts.push(DocPart {
+            key,
+            image,
+            scale,
+            stored: false,
+        });
+        key
+    }
+
+    /// Added captures among `shown` that the history entry does not have yet.
+    pub fn unstored(&self, shown: &[u32]) -> Vec<(u32, Arc<RgbaImage>)> {
+        self.parts
+            .iter()
+            .filter(|p| !p.stored && shown.contains(&p.key))
+            .map(|p| (p.key, Arc::clone(&p.image)))
+            .collect()
+    }
+
+    pub fn mark_stored(&mut self, keys: &[u32]) {
+        for p in self.parts.iter_mut().filter(|p| keys.contains(&p.key)) {
+            p.stored = true;
         }
     }
 }
@@ -100,6 +149,17 @@ impl Docs {
 
     pub fn image(&self, id: u64) -> Option<Arc<RgbaImage>> {
         self.with(id, |d| Arc::clone(&d.image))
+    }
+
+    /// Pixels of capture `key` added to doc `id`.
+    pub fn part(&self, id: u64, key: u32) -> Option<Arc<RgbaImage>> {
+        self.with(id, |d| {
+            d.parts
+                .iter()
+                .find(|p| p.key == key)
+                .map(|p| Arc::clone(&p.image))
+        })
+        .flatten()
     }
 
     /// The open doc showing history row `history_id`, if any.
@@ -172,5 +232,46 @@ mod tests {
         assert_eq!(docs.history_id(id + 1, HISTORY_WAIT), None);
         assert!(t.elapsed() < Duration::from_secs(1));
         assert!(!docs.settle_history(id + 1, Some(1)));
+    }
+
+    fn pixels(w: u32) -> Arc<RgbaImage> {
+        Arc::new(RgbaImage::from_pixel(w, 1, Rgba([0, 0, 0, 255])))
+    }
+
+    #[test]
+    fn added_captures_get_fresh_numbers() {
+        let docs = Docs::default();
+        let id = docs.insert(doc(None));
+        let a = docs.with(id, |d| d.add_part(pixels(1), Some(2.0))).unwrap();
+        let b = docs.with(id, |d| d.add_part(pixels(2), None)).unwrap();
+        assert_eq!((a, b), (1, 2));
+        assert_eq!(docs.part(id, b).map(|p| p.width()), Some(2));
+        assert!(docs.part(id, 9).is_none());
+        // A history doc continues after the numbers its entry already used.
+        let reopened = docs.insert(Doc {
+            next_part: 6,
+            ..doc(Some(3))
+        });
+        assert_eq!(
+            docs.with(reopened, |d| d.add_part(pixels(1), None)),
+            Some(6)
+        );
+    }
+
+    #[test]
+    fn only_shown_unstored_parts_are_written() {
+        let mut d = doc(Some(1));
+        let a = d.add_part(pixels(1), None);
+        let b = d.add_part(pixels(2), None);
+        let c = d.add_part(pixels(3), None);
+        d.parts.iter_mut().find(|p| p.key == c).unwrap().stored = true;
+        let todo: Vec<u32> = d
+            .unstored(&[b, c, 42])
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
+        assert_eq!(todo, [b]);
+        d.mark_stored(&[b]);
+        assert!(d.unstored(&[a, b, c]).iter().all(|(k, _)| *k == a));
     }
 }

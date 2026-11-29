@@ -74,10 +74,12 @@ fn start(app: &AppHandle, action: HotkeyAction) -> Result<(), FlowError> {
     let settings = state.settings();
     if !permissions::ensure_screen_capture(app) {
         end(app);
+        abandon_insert(app);
         return Ok(());
     }
     if action == HotkeyAction::ScrollingCapture && !permissions::ensure_scrolling(app) {
         end(app);
+        abandon_insert(app);
         return Ok(());
     }
     let delay = settings.binding(action).map_or(0, |b| b.delay_secs);
@@ -368,6 +370,55 @@ pub fn cancel(app: &AppHandle) {
     lock(&app.state::<AppState>().session).take();
     overlay::hide_all(app);
     end(app);
+    abandon_insert(app);
+}
+
+/// Wait for the hidden editor to leave the screen before the screens are grabbed.
+const EDITOR_HIDE_SETTLE: Duration = Duration::from_millis(200);
+
+/// "Add capture" from editor doc `doc_id`: a normal capture of `action` whose
+/// result goes into that doc. The caller hides the editor; it comes back with
+/// the capture, or unchanged when the capture is cancelled or fails.
+pub fn trigger_insert(
+    app: &AppHandle,
+    action: HotkeyAction,
+    doc_id: u64,
+) -> Result<(), &'static str> {
+    if !insertable(action) || !registration::implemented(action) {
+        return Err("That kind of capture cannot be added.");
+    }
+    let state = app.state::<AppState>();
+    if state.busy.swap(true, Ordering::SeqCst) {
+        return Err("Another capture is in progress.");
+    }
+    *lock(&state.insert_into) = Some(doc_id);
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(EDITOR_HIDE_SETTLE);
+        if let Err(e) = start(&app, action) {
+            fail(&app, &e);
+        }
+    });
+    Ok(())
+}
+
+/// Captures that "Add capture" can run: the ones that produce an image in one go.
+pub fn insertable(action: HotkeyAction) -> bool {
+    matches!(
+        action,
+        HotkeyAction::CaptureRegion
+            | HotkeyAction::CaptureWindow
+            | HotkeyAction::CaptureScreen
+            | HotkeyAction::CaptureAllScreens
+    )
+}
+
+/// The capture ended without an image: bring back the editor that asked for it.
+fn abandon_insert(app: &AppHandle) {
+    let doc_id = lock(&app.state::<AppState>().insert_into).take();
+    if let Some(doc_id) = doc_id {
+        crate::editor::reveal(app, doc_id);
+    }
 }
 
 pub(crate) fn end(app: &AppHandle) {
@@ -380,6 +431,7 @@ fn fail(app: &AppHandle, e: &FlowError) {
     lock(&app.state::<AppState>().session).take();
     overlay::hide_all(app);
     end(app);
+    abandon_insert(app);
     toast(app, &format!("Capture failed: {e}"));
 }
 
@@ -398,6 +450,13 @@ pub(crate) fn deliver_capture(
     let steps = dispatch::steps(route, &settings.output, settings.history.enabled);
     let handler = state.handlers.get(route);
     let source = composed.source;
+    let scale = composed.scale;
+    // "Add capture" in an editor: the capture goes into that document only (no
+    // copy, save, history entry or after-capture window).
+    if let Some(doc_id) = lock(&state.insert_into).take() {
+        crate::editor::add_part(app, doc_id, composed.image, scale);
+        return Ok(());
+    }
     let cap = Captured {
         image: Arc::new(composed.image),
         mode: composed.mode,
@@ -473,6 +532,7 @@ pub(crate) fn deliver_capture(
                 history_pending: deferred,
                 file_stem: stem.clone(),
                 source,
+                scale,
             },
         );
         tracing::info!(

@@ -24,6 +24,8 @@ pub struct Delivered {
     pub file_stem: String,
     /// Desktop rectangle of a single area or window (pins open there).
     pub source: Option<Rect>,
+    /// Output pixels per desktop unit.
+    pub scale: f64,
 }
 
 /// Opens the window for a capture; returns the id of the doc it created.
@@ -67,6 +69,9 @@ pub struct AppState {
     pub session: Mutex<Option<Session>>,
     /// Set from trigger until the capture is delivered or cancelled.
     pub busy: AtomicBool,
+    /// The editor doc that "Add capture" is capturing for: the running capture
+    /// goes into it instead of the after-capture route.
+    pub insert_into: Mutex<Option<u64>>,
     pub next_session: AtomicU64,
     /// `{n}` in file names: captures since launch.
     pub capture_count: AtomicU32,
@@ -90,6 +95,7 @@ impl AppState {
             history: Mutex::new(history),
             session: Mutex::new(None),
             busy: AtomicBool::new(false),
+            insert_into: Mutex::new(None),
             next_session: AtomicU64::new(1),
             capture_count: AtomicU32::new(0),
             shortcuts: Mutex::new(HashMap::new()),

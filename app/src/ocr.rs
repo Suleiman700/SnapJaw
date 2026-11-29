@@ -2,15 +2,18 @@
 //! engine from `snapjaw_core::ocr`. Engines run on worker threads. Recognised text
 //! is never logged and never shown in toasts (only its length).
 
+use crate::clip::png_body;
 use crate::docs::{Docs, HISTORY_WAIT};
 use crate::editor;
 use crate::flow;
+use crate::output_files;
 use crate::work;
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 use snapjaw_core::ocr::{self, Availability, OcrEngine};
 use std::sync::Arc;
 use std::time::Instant;
+use tauri::ipc::Request;
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
@@ -143,19 +146,46 @@ pub async fn ocr_recognize(
         recognize(engine.as_ref(), &part)
     })
     .await?;
-    // After recognising, so an entry still being written has had time to settle.
-    let history_id = docs
+    store_text(&app, id, &text)?;
+    Ok(text)
+}
+
+/// Recognise text in a flattened PNG from the calling editor (a capture with
+/// captures added to it) and store it in the history item for search.
+#[tauri::command]
+pub async fn ocr_recognize_png(
+    window: WebviewWindow,
+    app: AppHandle,
+    request: Request<'_>,
+) -> Result<String, String> {
+    let id = editor::doc_id_of(window.label()).ok_or("Not an editor window.")?;
+    let png = png_body(&request)?;
+    let engine = Arc::clone(&app.state::<Ocr>().0);
+    let text = work::blocking(move || {
+        let image = output_files::decode_png(&png).map_err(|e| {
+            tracing::warn!(error = %e, "editor image could not be decoded");
+            "The image could not be prepared.".to_string()
+        })?;
+        recognize(engine.as_ref(), &image)
+    })
+    .await?;
+    store_text(&app, id, &text)?;
+    Ok(text)
+}
+
+/// Store recognised text in doc `id`'s history item (after recognising, so an
+/// entry still being written has had time to settle).
+fn store_text(app: &AppHandle, id: u64, text: &str) -> Result<(), String> {
+    let history_id = app
+        .state::<Docs>()
         .history_id(id, HISTORY_WAIT)
         .ok_or("This capture is no longer open.")?;
-    if editor::store_in_history(&app, history_id, |store, hid| {
-        store.set_ocr_text(hid, &text)
-    })
-    .is_ok()
+    if editor::store_in_history(app, history_id, |store, hid| store.set_ocr_text(hid, text)).is_ok()
         && history_id.is_some()
     {
         let _ = app.emit("history:changed", ());
     }
-    Ok(text)
+    Ok(())
 }
 
 #[cfg(test)]

@@ -14,10 +14,12 @@
     "allow-editor-reveal",
     "allow-editor-delete",
     "allow-editor-keep",
+    "allow-editor-add-capture",
     "allow-copy-png",
     "allow-copy-text",
     "allow-ocr-status",
     "allow-ocr-recognize",
+    "allow-ocr-recognize-png",
     "allow-editor-pin"
   ]
 }

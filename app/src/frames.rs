@@ -1,5 +1,6 @@
-//! The `snapjaw://` scheme: frozen frames and open docs as raw RGBA, doc
-//! thumbnails and history files as PNG (paths in `media.rs`).
+//! The `snapjaw://` scheme: frozen frames, open docs and the captures added to
+//! them as raw RGBA, doc thumbnails and history files as PNG (paths in
+//! `media.rs`).
 
 use crate::deliver::THUMB_SIDE;
 use crate::docs::Docs;
@@ -56,6 +57,10 @@ fn response(app: &AppHandle, path: &str) -> Response<Vec<u8>> {
                 .ok()
                 .map(|b| (b, PNG))
         }),
+        Some(MediaPath::DocPart { id, key }) => app
+            .state::<Docs>()
+            .part(id, key)
+            .map(|img| (img.as_raw().clone(), RAW)),
         Some(MediaPath::History { id, part }) => history_file(app, id, part).map(|b| (b, PNG)),
         None => None,
     };

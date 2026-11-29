@@ -4,7 +4,7 @@
 
 use crate::clip::{self, png_body};
 use crate::deliver;
-use crate::docs::{Doc, Docs, HISTORY_WAIT};
+use crate::docs::{Doc, DocPart, Docs, HISTORY_WAIT};
 use crate::flow;
 use crate::media::{self, Part};
 use crate::output_files;
@@ -13,9 +13,10 @@ use crate::state::{AppState, Delivered, lock};
 use crate::windows;
 use crate::work;
 use image::RgbaImage;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use snapjaw_core::history::{HistoryStore, ListFilter};
-use snapjaw_core::output::{EncodeOptions, encode};
+use snapjaw_core::hotkeys::HotkeyAction;
+use snapjaw_core::output::{EncodeOptions, ImageFormat, encode};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -45,6 +46,7 @@ pub fn open_delivered(app: &AppHandle, delivered: &Delivered) -> Option<u64> {
         delivered.file_stem.clone(),
     );
     doc.history_pending = delivered.history_pending;
+    doc.scale = Some(delivered.scale);
     let id = app.state::<Docs>().insert(doc);
     open_or_report(app, id).then_some(id)
 }
@@ -86,15 +88,20 @@ pub fn open_history_item(app: &AppHandle, history_id: i64) {
 }
 
 fn load_history_doc(app: &AppHandle, history_id: i64) -> Result<Doc, &'static str> {
-    let record = {
+    let (record, parts, max_part) = {
         let state = app.state::<AppState>();
         let guard = lock(&state.history);
         let store = guard.as_ref().ok_or("History is turned off.")?;
-        store
+        let record = store
             .get(history_id)
             .ok()
             .flatten()
-            .ok_or("That capture is no longer in history.")?
+            .ok_or("That capture is no longer in history.")?;
+        let parts = store.parts(history_id).unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "added captures could not be listed");
+            Vec::new()
+        });
+        (record, parts, store.max_part(history_id).unwrap_or(0))
     };
     let image = image::open(&record.image_path)
         .map_err(|e| {
@@ -111,6 +118,22 @@ fn load_history_doc(app: &AppHandle, history_id: i64) -> Result<Doc, &'static st
     let mut doc = Doc::new(Arc::new(image), Some(record.id), stem);
     doc.annotations = record.annotations;
     doc.notes = record.notes;
+    // Captures added in the editor. One that cannot be read is left out (the
+    // editor drops its element).
+    for part in parts {
+        match image::open(&part.path) {
+            Ok(img) => doc.parts.push(DocPart {
+                key: part.part,
+                image: Arc::new(img.to_rgba8()),
+                scale: None,
+                stored: true,
+            }),
+            Err(e) => {
+                tracing::warn!(error = %e, part = part.part, "added capture could not be read")
+            }
+        }
+    }
+    doc.next_part = max_part.saturating_add(1);
     Ok(doc)
 }
 
@@ -183,7 +206,7 @@ fn gone() -> String {
     "This capture is no longer open.".to_string()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EditorInit {
     pub width: u32,
@@ -193,6 +216,31 @@ pub struct EditorInit {
     pub annotations: Option<String>,
     pub notes: String,
     pub saved: bool,
+    /// The capture's pixels per desktop unit, when known.
+    pub scale: Option<f64>,
+    /// Captures added to this one ("Add capture").
+    pub parts: Vec<PartInit>,
+}
+
+/// A capture added to an editor doc, as the editor loads it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartInit {
+    pub key: u32,
+    pub width: u32,
+    pub height: u32,
+    pub url: String,
+    pub scale: Option<f64>,
+}
+
+fn part_init(doc_id: u64, part: &DocPart) -> PartInit {
+    PartInit {
+        key: part.key,
+        width: part.image.width(),
+        height: part.image.height(),
+        url: media::url(cfg!(windows), &media::doc_part_path(doc_id, part.key)),
+        scale: part.scale,
+    }
 }
 
 #[tauri::command]
@@ -211,8 +259,84 @@ pub fn editor_init(window: WebviewWindow, docs: State<'_, Docs>) -> Option<Edito
             annotations: d.annotations.clone(),
             notes: d.notes.clone(),
             saved: d.saved_path.is_some(),
+            scale: d.scale,
+            parts: d.parts.iter().map(|p| part_init(id, p)).collect(),
         }
     })
+}
+
+/// What "Add capture" captures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AddMode {
+    Region,
+    Window,
+    Screen,
+    AllScreens,
+}
+
+impl AddMode {
+    pub fn action(self) -> HotkeyAction {
+        match self {
+            AddMode::Region => HotkeyAction::CaptureRegion,
+            AddMode::Window => HotkeyAction::CaptureWindow,
+            AddMode::Screen => HotkeyAction::CaptureScreen,
+            AddMode::AllScreens => HotkeyAction::CaptureAllScreens,
+        }
+    }
+}
+
+/// "Add capture": hide this editor and run a normal capture whose result is
+/// added to this doc (`add_part`). Esc in the capture brings the editor back
+/// unchanged (`flow::cancel`).
+#[tauri::command]
+pub fn editor_add_capture(
+    window: WebviewWindow,
+    app: AppHandle,
+    mode: AddMode,
+) -> Result<(), String> {
+    let id = doc_id(&window)?;
+    app.state::<Docs>().with(id, |_| ()).ok_or_else(gone)?;
+    flow::trigger_insert(&app, mode.action(), id)?;
+    if let Err(e) = window.hide() {
+        tracing::warn!(error = %e, "could not hide the editor for a capture");
+    }
+    tracing::info!(mode = ?mode, "adding a capture to an editor document");
+    Ok(())
+}
+
+/// Bring editor `doc_id` back after "Add capture".
+pub fn reveal(app: &AppHandle, doc_id: u64) {
+    if let Some(window) = app.get_webview_window(&label(doc_id)) {
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+/// The capture made by "Add capture" for doc `doc_id`: keep its pixels with the
+/// doc, bring the editor back and let it place the image.
+pub fn add_part(app: &AppHandle, doc_id: u64, image: RgbaImage, scale: f64) {
+    let (width, height) = image.dimensions();
+    let part = app
+        .state::<Docs>()
+        .with(doc_id, |d| {
+            let key = d.add_part(Arc::new(image), Some(scale));
+            d.parts
+                .iter()
+                .find(|p| p.key == key)
+                .map(|p| part_init(doc_id, p))
+        })
+        .flatten();
+    let Some(part) = part else {
+        flow::toast(app, "The editor was closed, so the capture was not added.");
+        return;
+    };
+    reveal(app, doc_id);
+    let label = label(doc_id);
+    if let Err(e) = app.emit_to(label.as_str(), "editor:part-added", part) {
+        tracing::warn!(error = %e, "the editor could not be told about the added capture");
+    }
+    tracing::info!(width, height, "capture added to an editor document");
 }
 
 /// Write to the history item, treating "already deleted" as nothing to do.
@@ -252,14 +376,15 @@ pub fn editor_set_notes(
     store_in_history(&app, history_id, |store, hid| store.set_notes(hid, &notes))
 }
 
-/// Store the annotation document and notes (spec §4: closing auto-saves), then
-/// close the window.
+/// Store the annotation document, notes and the added captures it shows
+/// (`parts`; spec §4: closing auto-saves), then close the window.
 #[tauri::command]
 pub async fn editor_close(
     window: WebviewWindow,
     app: AppHandle,
     annotations: Option<String>,
     notes: String,
+    parts: Option<Vec<u32>>,
 ) -> Result<(), String> {
     let id = doc_id(&window)?;
     let docs = app.state::<Docs>();
@@ -268,10 +393,30 @@ pub async fn editor_close(
         d.annotations.clone_from(&annotations);
         d.notes.clone_from(&notes);
     });
+    // Encode new added captures before taking the history lock.
+    let new_parts = match (&parts, history_id) {
+        (Some(shown), Some(_)) => {
+            let todo = docs.with(id, |d| d.unstored(shown)).unwrap_or_default();
+            let level = app.state::<AppState>().settings().output.png_level;
+            work::blocking(move || encode_parts(todo, level)).await?
+        }
+        _ => Vec::new(),
+    };
     let stored = store_in_history(&app, history_id, |store, hid| {
+        if let Some(shown) = &parts {
+            for (key, png) in &new_parts {
+                store.add_part(hid, *key, png)?;
+            }
+            // Captures removed from the document leave the history too.
+            store.retain_parts(hid, shown)?;
+        }
         store.set_annotations(hid, annotations.as_deref())?;
         store.set_notes(hid, &notes)
     });
+    if stored.is_ok() {
+        let keys: Vec<u32> = new_parts.iter().map(|(k, _)| *k).collect();
+        docs.with(id, |d| d.mark_stored(&keys));
+    }
     if let Err(text) = &stored {
         flow::toast(&app, text);
     }
@@ -279,6 +424,27 @@ pub async fn editor_close(
         let _ = app.emit("history:changed", ());
     }
     window.destroy().map_err(|e| e.to_string())
+}
+
+/// PNG bytes of added captures, for the history.
+fn encode_parts(
+    parts: Vec<(u32, Arc<RgbaImage>)>,
+    png_level: u8,
+) -> Result<Vec<(u32, Vec<u8>)>, String> {
+    let options = EncodeOptions {
+        format: ImageFormat::Png,
+        png_level,
+        ..EncodeOptions::default()
+    };
+    parts
+        .into_iter()
+        .map(|(key, image)| {
+            encode(&image, &options).map(|png| (key, png)).map_err(|e| {
+                tracing::warn!(error = %e, "an added capture could not be encoded");
+                "Your changes could not be saved to history.".to_string()
+            })
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -519,6 +685,44 @@ mod tests {
         assert_eq!(doc_id_of("editor-12"), Some(12));
         assert_eq!(doc_id_of("editor-x"), None);
         assert_eq!(doc_id_of("history"), None);
+    }
+
+    #[test]
+    fn add_capture_modes_from_the_ui_are_normal_captures() {
+        for (json, action) in [
+            ("\"region\"", HotkeyAction::CaptureRegion),
+            ("\"window\"", HotkeyAction::CaptureWindow),
+            ("\"screen\"", HotkeyAction::CaptureScreen),
+            ("\"allScreens\"", HotkeyAction::CaptureAllScreens),
+        ] {
+            let mode: AddMode = serde_json::from_str(json).unwrap();
+            assert_eq!(mode.action(), action);
+            assert!(flow::insertable(action), "{json}");
+        }
+        assert!(serde_json::from_str::<AddMode>("\"ocr\"").is_err());
+        for tool in [
+            HotkeyAction::Ocr,
+            HotkeyAction::ColorPicker,
+            HotkeyAction::Ruler,
+            HotkeyAction::ScrollingCapture,
+            HotkeyAction::OpenLast,
+        ] {
+            assert!(!flow::insertable(tool), "{tool:?}");
+        }
+    }
+
+    #[test]
+    fn part_init_points_at_the_doc_part_url() {
+        let part = DocPart {
+            key: 3,
+            image: Arc::new(RgbaImage::new(4, 2)),
+            scale: Some(2.0),
+            stored: false,
+        };
+        let init = part_init(7, &part);
+        assert_eq!((init.key, init.width, init.height), (3, 4, 2));
+        assert!(init.url.ends_with("/doc/7/part/3"), "{}", init.url);
+        assert_eq!(init.scale, Some(2.0));
     }
 
     #[test]

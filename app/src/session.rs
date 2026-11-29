@@ -70,6 +70,21 @@ pub struct Composed {
     /// Where a single area or window was on the desktop (desktop units), so a pin
     /// can open in place. `None` for multi-area, screen and all-screens captures.
     pub source: Option<Rect>,
+    /// Output pixels per desktop unit (sizes it when added to another capture).
+    pub scale: f64,
+}
+
+/// Pixels per desktop unit of a capture of `rects`: the highest density they
+/// touch (`Native`, like `crop`), or 1 (`Standard`).
+pub fn output_scale(frames: &FrozenFrames, rects: &[Rect], resolution: OutputResolution) -> f64 {
+    match resolution {
+        OutputResolution::Standard => 1.0,
+        OutputResolution::Native => rects
+            .iter()
+            .filter_map(|r| frames.max_scale_for(r))
+            .reduce(f64::max)
+            .unwrap_or(1.0),
+    }
 }
 
 /// Build the output image for `selection` from `frames` (the frozen frames, or a
@@ -93,6 +108,7 @@ pub fn compose(
                     mode: CaptureMode::Region,
                     app: front,
                     source: Some(*one),
+                    scale: output_scale(frames, &[*one], resolution),
                 }),
                 many => Ok(Composed {
                     image: compose_areas(
@@ -106,6 +122,7 @@ pub fn compose(
                     mode: CaptureMode::Multi,
                     app: front,
                     source: None,
+                    scale: output_scale(frames, many, resolution),
                 }),
             }
         }
@@ -119,6 +136,7 @@ pub fn compose(
                 mode: CaptureMode::Window,
                 app: Some(w.app_name.clone()).filter(|a| !a.is_empty()),
                 source: Some(w.bounds),
+                scale: output_scale(frames, &[w.bounds], resolution),
             })
         }
         Selection::Screen { monitor_id } => {
@@ -132,6 +150,7 @@ pub fn compose(
                 mode: CaptureMode::Screen,
                 app: front,
                 source: None,
+                scale: output_scale(frames, &[f.bounds], resolution),
             })
         }
         Selection::AllScreens => {
@@ -141,6 +160,7 @@ pub fn compose(
                 mode: CaptureMode::AllScreens,
                 app: front,
                 source: None,
+                scale: output_scale(frames, &[all], resolution),
             })
         }
     }
@@ -364,6 +384,30 @@ mod tests {
             (CaptureMode::AllScreens, (400, 100))
         );
         assert_eq!(c.image.get_pixel(399, 99).0[3], 255);
+    }
+
+    #[test]
+    fn composed_captures_carry_their_pixel_density() {
+        let area = |x| Selection::Areas {
+            rects: vec![Rect::new(x, 0, 10, 10)],
+        };
+        assert_eq!(run(area(0)).unwrap().scale, 2.0);
+        assert_eq!(run(area(120)).unwrap().scale, 1.0);
+        // Across both monitors: the highest density.
+        assert_eq!(run(area(95)).unwrap().scale, 2.0);
+        assert_eq!(run(Selection::Screen { monitor_id: 2 }).unwrap().scale, 1.0);
+        assert_eq!(run(Selection::AllScreens).unwrap().scale, 2.0);
+        assert_eq!(run(Selection::Window { id: 9 }).unwrap().scale, 2.0);
+        let standard = compose(
+            &frames(),
+            &[],
+            None,
+            &area(0),
+            &CaptureSettings::default(),
+            OutputResolution::Standard,
+        )
+        .unwrap();
+        assert_eq!(standard.scale, 1.0);
     }
 
     #[test]

@@ -218,11 +218,13 @@ pub fn run(app: &AppHandle, job: Job) -> Result<(), FlowError> {
                 flow::toast(app, LOST_TEXT);
             }
             let image = to_resolution(image, job.area.width, job.settings.output.resolution);
+            let scale = f64::from(image.width()) / f64::from(job.area.width.max(1));
             let composed = Composed {
                 image,
                 mode: CaptureMode::Scrolling,
                 app: job.frontmost_app.clone(),
                 source: None,
+                scale,
             };
             flow::deliver_capture(
                 app,

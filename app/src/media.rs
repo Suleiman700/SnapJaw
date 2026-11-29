@@ -21,16 +21,37 @@ impl Part {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaPath {
-    Frame { session: u64, monitor: u32 },
-    Doc { id: u64, part: Part },
-    History { id: i64, part: Part },
+    Frame {
+        session: u64,
+        monitor: u32,
+    },
+    Doc {
+        id: u64,
+        part: Part,
+    },
+    /// A capture added to doc `id` in the editor, by number (raw RGBA).
+    DocPart {
+        id: u64,
+        key: u32,
+    },
+    History {
+        id: i64,
+        part: Part,
+    },
 }
 
 pub fn parse(path: &str) -> Option<MediaPath> {
     if let Some((session, monitor)) = parse_frame_path(path) {
         return Some(MediaPath::Frame { session, monitor });
     }
-    let mut parts = path.trim_start_matches('/').split('/');
+    let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    if let ["doc", id, "part", key] = segments.as_slice() {
+        return Some(MediaPath::DocPart {
+            id: id.parse().ok()?,
+            key: key.parse().ok()?,
+        });
+    }
+    let mut parts = segments.into_iter();
     let (kind, id, part) = (parts.next()?, parts.next()?, parts.next()?);
     if parts.next().is_some() {
         return None;
@@ -55,6 +76,10 @@ pub fn parse(path: &str) -> Option<MediaPath> {
 
 pub fn doc_path(id: u64, part: Part) -> String {
     format!("/doc/{id}/{}", part.as_str())
+}
+
+pub fn doc_part_path(id: u64, key: u32) -> String {
+    format!("/doc/{id}/part/{key}")
 }
 
 pub fn history_path(id: i64, part: Part) -> String {
@@ -104,6 +129,25 @@ mod tests {
             "/history/1/raw",
             "/history/1/thumb/x",
             "/other/1/image",
+        ] {
+            assert_eq!(parse(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn added_captures_have_their_own_path() {
+        assert_eq!(doc_part_path(5, 2), "/doc/5/part/2");
+        assert_eq!(
+            parse("/doc/5/part/2"),
+            Some(MediaPath::DocPart { id: 5, key: 2 })
+        );
+        for bad in [
+            "/doc/5/part",
+            "/doc/5/part/x",
+            "/doc/5/part/-1",
+            "/doc/5/part/2/3",
+            "/history/5/part/2",
+            "/doc/x/part/2",
         ] {
             assert_eq!(parse(bad), None, "{bad}");
         }
