@@ -113,7 +113,9 @@
 <style>
   .toolbar {
     position: relative;
-    z-index: 10;
+    /* Above the style tray (.jaw, z-index 11) so toolbar menus such as the
+       Effects and Add-capture dropdowns are never hidden behind it. */
+    z-index: 12;
     grid-column: 1 / -1;
     display: flex;
     flex-wrap: wrap;
