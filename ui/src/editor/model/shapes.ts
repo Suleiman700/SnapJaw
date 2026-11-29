@@ -1,3 +1,4 @@
+import { HIGHLIGHTER_FACTOR } from './style';
 import { SHAPE_KINDS, type Box, type Doc, type Handle, type Point, type Shape, type Style } from './types';
 
 export type BoxShape = Extract<Shape, { box: Box }>;
@@ -205,5 +206,28 @@ export function applyStyle(s: Shape, patch: Partial<Style>): Shape {
       return { ...s, mode: patch.blurMode ?? s.mode };
     case 'spotlight':
       return s;
+  }
+}
+
+/** `style` with the values of `s`, so the controls show the selected shape. */
+export function styleFrom(s: Shape, style: Style): Style {
+  switch (s.kind) {
+    case 'arrow':
+    case 'line':
+    case 'pen':
+      return { ...style, color: s.color, width: s.width };
+    case 'highlighter':
+      return { ...style, color: s.color, width: Math.max(1, Math.round(s.width / HIGHLIGHTER_FACTOR)) };
+    case 'rect':
+    case 'ellipse':
+      return { ...style, color: s.color, width: s.width, fill: s.fill };
+    case 'text':
+      return { ...style, color: s.color, fontSize: s.fontSize };
+    case 'step':
+      return { ...style, color: s.color, fontSize: Math.round(s.radius / 0.75) };
+    case 'blur':
+      return { ...style, blurMode: s.mode };
+    case 'spotlight':
+      return style;
   }
 }

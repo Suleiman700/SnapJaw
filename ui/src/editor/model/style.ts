@@ -15,8 +15,6 @@ export function defaultStyle(density: number): Style {
   return { color: PALETTE[0], width: Math.round(3 * d), fontSize: Math.round(20 * d), fill: false, blurMode: 'pixelate' };
 }
 
-export const widthOptions = (density: number): number[] => [1, 2, 3, 5, 8].map((w) => Math.round(w * scale(density)));
-export const fontOptions = (density: number): number[] => [14, 20, 28, 40, 56].map((f) => Math.round(f * scale(density)));
 
 /** Pixel block size of a new blur area. */
 export const blurBlock = (width: number): number => Math.max(6, width * 4);

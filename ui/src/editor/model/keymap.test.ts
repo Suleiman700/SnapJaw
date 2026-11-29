@@ -30,6 +30,12 @@ describe('keymap', () => {
     expect(commandFor(key('Digit0', { metaKey: true }), true)).toEqual({ kind: 'zoomFit' });
   });
 
+  it('steps the size with [ and ]', () => {
+    expect(commandFor(key('BracketLeft', { key: '[' }), true)).toEqual({ kind: 'smaller' });
+    expect(commandFor(key('BracketRight', { key: ']' }), false)).toEqual({ kind: 'larger' });
+    expect(commandFor(key('BracketRight', { metaKey: true }), true)).toBeNull();
+  });
+
   it('handles delete and escape', () => {
     expect(commandFor(key('Backspace', { key: 'Backspace' }), true)).toEqual({ kind: 'delete' });
     expect(commandFor(key('Escape', { key: 'Escape' }), false)).toEqual({ kind: 'escape' });

@@ -1,6 +1,8 @@
 <script lang="ts">
   import { t } from '../lib/i18n';
-  import { PALETTE, fontOptions, widthOptions } from './model/style';
+  import { FONT_RANGE, WIDTH_RANGE } from './model/slider';
+  import { PALETTE } from './model/style';
+  import SizeSlider from './SizeSlider.svelte';
   import type { BlurMode, Shape, Style, Tool } from './model/types';
 
   let {
@@ -17,7 +19,8 @@
     selected: Shape | null;
     hasCrop: boolean;
     density: number;
-    onStyle: (patch: Partial<Style>) => void;
+    /** `live`: a slider is being dragged; the change is committed on release. */
+    onStyle: (patch: Partial<Style>, live?: boolean) => void;
     onResetCrop: () => void;
   } = $props();
 
@@ -28,8 +31,6 @@
 
   // The selected shape's controls win over the tool's.
   const kind = $derived<string>(selected?.kind ?? tool);
-  const widths = $derived(widthOptions(density));
-  const sizes = $derived(fontOptions(density));
 </script>
 
 <div class="stylebar">
@@ -50,24 +51,28 @@
     </div>
   {/if}
   {#if WIDTH.includes(kind)}
-    <label class="group">
-      {t('editor.style.width')}
-      <select value={style.width} onchange={(e) => onStyle({ width: Number(e.currentTarget.value) })}>
-        {#each widths as w (w)}
-          <option value={w}>{w} px</option>
-        {/each}
-      </select>
-    </label>
+    <SizeSlider
+      label={t('editor.style.width')}
+      value={style.width}
+      range={WIDTH_RANGE}
+      preview="stroke"
+      color={style.color}
+      {density}
+      onlive={(width) => onStyle({ width }, true)}
+      oncommit={(width) => onStyle({ width })}
+    />
   {/if}
   {#if SIZE.includes(kind)}
-    <label class="group">
-      {t('editor.style.fontSize')}
-      <select value={style.fontSize} onchange={(e) => onStyle({ fontSize: Number(e.currentTarget.value) })}>
-        {#each sizes as s (s)}
-          <option value={s}>{s} px</option>
-        {/each}
-      </select>
-    </label>
+    <SizeSlider
+      label={t('editor.style.fontSize')}
+      value={style.fontSize}
+      range={FONT_RANGE}
+      preview="text"
+      color={style.color}
+      {density}
+      onlive={(fontSize) => onStyle({ fontSize }, true)}
+      oncommit={(fontSize) => onStyle({ fontSize })}
+    />
   {/if}
   {#if FILL.includes(kind)}
     <label class="group">

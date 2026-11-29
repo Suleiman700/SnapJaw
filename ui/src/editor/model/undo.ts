@@ -25,3 +25,9 @@ export function redo<T>(h: History<T>): History<T> {
 
 export const canUndo = <T>(h: History<T>): boolean => h.past.length > 0;
 export const canRedo = <T>(h: History<T>): boolean => h.future.length > 0;
+
+/** Show `next` without a history step (a slider being dragged). */
+export const live = <T>(h: History<T>, next: T): History<T> => ({ ...h, present: next });
+
+/** End a live edit that started from `base`: one step from `base` to `next`. */
+export const commitFrom = <T>(h: History<T>, base: T, next: T): History<T> => commit({ ...h, present: base }, next);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { canRedo, canUndo, commit, redo, start, undo } from './undo';
+import { canRedo, canUndo, commit, redo, start, undo, commitFrom, live } from './undo';
 
 describe('undo', () => {
   it('walks back and forth without limit', () => {
@@ -27,5 +27,23 @@ describe('undo', () => {
     expect(commit(h, value)).toBe(h);
     expect(undo(h)).toBe(h);
     expect(redo(h)).toBe(h);
+  });
+});
+
+describe('live edits', () => {
+  it('shows a live value without history, then commits it as one step', () => {
+    let h = commit(start(1), 2);
+    h = live(h, 5);
+    expect(h.present).toBe(5);
+    expect(h.past).toEqual([1]);
+    h = live(h, 7);
+    h = commitFrom(h, 2, 9);
+    expect(h).toEqual({ past: [1, 2], present: 9, future: [] });
+    expect(undo(h).present).toBe(2);
+  });
+
+  it('commits nothing when the live edit ends where it began', () => {
+    const h = commitFrom(live(commit(start(1), 2), 4), 2, 2);
+    expect(h).toEqual({ past: [1], present: 2, future: [] });
   });
 });

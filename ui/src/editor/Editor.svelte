@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import ConfirmDialog from '../lib/ConfirmDialog.svelte';
   import { t } from '../lib/i18n';
   import { loadRgba } from '../lib/images';
@@ -20,11 +20,14 @@
     replaceShape,
     serialize,
     setCrop,
+    styleFrom,
   } from './model/shapes';
+  import { FONT_RANGE, WIDTH_RANGE, stepValue } from './model/slider';
+  import { recall, remember, type ToolMemory } from './model/toolstyle';
   import { FONT_FAMILY, HIGHLIGHTER_FACTOR, defaultStyle, fontFor, layoutText, toHex } from './model/style';
   import { IDLE, begin, drag, end, preview, type Gesture } from './model/tools';
   import type { Doc, Point, Shape, Style, Tool } from './model/types';
-  import { canRedo, canUndo, commit, redo, start, undo, type History } from './model/undo';
+  import { canRedo, canUndo, commit, commitFrom, live, redo, start, undo, type History } from './model/undo';
   import { centered, fit, panBy, toImage, toScreen, zoomAt, type View } from './model/viewport';
   import { drawAnnotations, drawCropShade, drawSelection } from './render';
   import SidePanel from './SidePanel.svelte';
@@ -49,7 +52,12 @@
   let failed = $state(false);
   let hist = $state.raw<History<Doc>>(start(emptyDoc(1, 1)));
   let tool = $state<Tool>('arrow');
-  let style = $state<Style>(defaultStyle(density));
+  const defaults = defaultStyle(density);
+  let style = $state<Style>(defaults);
+  /** Each tool's last-used sizes this session. */
+  let toolMemory: ToolMemory = {};
+  /** The document before a slider drag began (`null`: not dragging). */
+  let liveBase: Doc | null = null;
   let selected = $state<string | null>(null);
   let view = $state.raw<View>({ zoom: 1, panX: 0, panY: 0 });
   let viewW = $state(0);
@@ -96,6 +104,15 @@
     // Redraw whenever what is shown changes.
     void [doc, selected, view, viewW, viewH, tool, text];
     schedule();
+  });
+
+  $effect(() => {
+    // Selecting a shape shows its colour and sizes in the style bar.
+    const id = selected;
+    untrack(() => {
+      const s = id ? findShape(doc, id) : undefined;
+      if (s) style = styleFrom(s, style);
+    });
   });
 
   $effect(() => {
@@ -270,14 +287,18 @@
     selected = shape.id;
   }
 
-  function setStyle(patch: Partial<Style>) {
+  function setStyle(patch: Partial<Style>, isLive = false) {
     style = { ...style, ...patch };
+    toolMemory = remember(toolMemory, selectedShape?.kind ?? tool, patch);
     if (text) {
       if (patch.color) text.color = patch.color;
       if (patch.fontSize) text.fontSize = patch.fontSize;
     }
     const current = selectedShape;
-    if (!current) return;
+    if (!current) {
+      liveBase = null;
+      return;
+    }
     const shapePatch =
       current.kind === 'highlighter' && patch.width !== undefined ? { ...patch, width: patch.width * HIGHLIGHTER_FACTOR } : patch;
     let next = applyStyle(current, shapePatch);
@@ -285,11 +306,28 @@
       const lay = measureText(next.text, next.fontSize);
       next = { ...next, box: { ...next.box, width: lay.width, height: lay.height } };
     }
-    if (JSON.stringify(next) !== JSON.stringify(current)) apply(replaceShape(doc, next));
+    const changed = JSON.stringify(next) !== JSON.stringify(current);
+    if (isLive) {
+      liveBase ??= doc;
+      if (changed) hist = live(hist, replaceShape(doc, next));
+    } else if (liveBase) {
+      hist = commitFrom(hist, liveBase, changed ? replaceShape(doc, next) : doc);
+      liveBase = null;
+    } else if (changed) {
+      apply(replaceShape(doc, next));
+    }
+  }
+
+  /** `[` / `]`: the stroke, or the text size for text and steps. */
+  function stepSize(dir: 1 | -1) {
+    const kind = selectedShape?.kind ?? tool;
+    if (kind === 'text' || kind === 'step') setStyle({ fontSize: stepValue(style.fontSize, dir, FONT_RANGE) });
+    else setStyle({ width: stepValue(style.width, dir, WIDTH_RANGE) });
   }
 
   function setTool(next: Tool) {
     commitText();
+    if (next !== tool) style = recall(toolMemory, next, style, defaults);
     tool = next;
     message = '';
   }
@@ -361,6 +399,12 @@
         break;
       case 'close':
         void requestClose();
+        break;
+      case 'smaller':
+        stepSize(-1);
+        break;
+      case 'larger':
+        stepSize(1);
         break;
     }
   }

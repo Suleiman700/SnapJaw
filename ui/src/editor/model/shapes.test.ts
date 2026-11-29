@@ -16,6 +16,7 @@ import {
   serialize,
   setCrop,
   stepNumber,
+  styleFrom,
   translate,
 } from './shapes';
 
@@ -89,5 +90,17 @@ describe('shapes', () => {
     expect(applyStyle(step('s1'), { fontSize: 40 })).toMatchObject({ radius: 30 });
     const blur: Shape = { id: 'b', kind: 'blur', box: { x: 0, y: 0, width: 5, height: 5 }, mode: 'pixelate', block: 12 };
     expect(applyStyle(blur, { blurMode: 'blur', color: '#fff' })).toEqual({ ...blur, mode: 'blur' });
+  });
+
+  it('reads a selected shape back into the style controls', () => {
+    const base = { color: '#000000', width: 3, fontSize: 20, fill: false, blurMode: 'pixelate' as const };
+    expect(styleFrom(rect, base)).toEqual({ ...base, color: '#f00', width: 4 });
+    const hl: Shape = { id: 'h', kind: 'highlighter', points: [{ x: 0, y: 0 }], color: '#ff0', width: 25 };
+    expect(styleFrom(hl, base)).toMatchObject({ color: '#ff0', width: 5 });
+    const text: Shape = { id: 't', kind: 'text', box: { x: 0, y: 0, width: 1, height: 1 }, text: 'a', color: '#0f0', fontSize: 33 };
+    expect(styleFrom(text, base)).toMatchObject({ color: '#0f0', fontSize: 33, width: 3 });
+    expect(styleFrom(step('s1'), base)).toMatchObject({ fontSize: 16 });
+    const blur: Shape = { id: 'b', kind: 'blur', box: { x: 0, y: 0, width: 5, height: 5 }, mode: 'blur', block: 12 };
+    expect(styleFrom(blur, base)).toMatchObject({ blurMode: 'blur', color: '#000000' });
   });
 });

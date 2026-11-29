@@ -24,7 +24,9 @@ export type Command =
         | 'zoomFit'
         | 'zoomActual'
         | 'escape'
-        | 'close';
+        | 'close'
+        | 'smaller'
+        | 'larger';
     };
 
 /** Physical keys (`code`), so layouts and Option-combinations do not matter. */
@@ -77,6 +79,8 @@ export function commandFor(e: KeyLike, isMac: boolean): Command | null {
   if (e.key === 'Escape') return { kind: 'escape' };
   if (e.key === 'Delete' || e.key === 'Backspace') return { kind: 'delete' };
   if (e.shiftKey) return null;
+  if (e.code === 'BracketLeft') return { kind: 'smaller' };
+  if (e.code === 'BracketRight') return { kind: 'larger' };
   const tool = TOOL_KEYS[e.code];
   return tool ? { kind: 'tool', tool } : null;
 }
