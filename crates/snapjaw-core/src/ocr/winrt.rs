@@ -85,7 +85,8 @@ fn run(image: &RgbaImage) -> Result<(OcrResult, f64)> {
     let k = f64::from(original_width) / f64::from(image.width().max(1));
     let (w, h) = image.dimensions();
     let mut bgra = image.into_raw();
-    for px in bgra.chunks_exact_mut(4) {
+    let (pixels, _) = bgra.as_chunks_mut::<4>();
+    for px in pixels {
         px.swap(0, 2);
         px[3] = 255;
     }
