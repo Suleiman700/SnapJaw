@@ -2,8 +2,8 @@
 //! everything, verify the copy, and only then remove the old files.
 //!
 //! "Verified" means: the copied database opens and lists exactly the same
-//! `(id, image_path, thumb_path)` rows as the original, and every copied image and
-//! thumbnail is byte-for-byte identical to its original.
+//! `(id, image_path, thumb_path)` rows (and part rows) as the original, and every
+//! copied image, thumbnail and part is byte-for-byte identical to its original.
 
 use super::{HistoryStore, create_owned_dir, remove_quietly, stored_path};
 use crate::error::{Error, Result};
@@ -17,6 +17,8 @@ const DB_SIDE_FILES: [&str; 3] = ["history.db-journal", "history.db-wal", "histo
 
 /// One capture's files, relative to the history root.
 type Row = (i64, PathBuf, PathBuf);
+/// One part file: capture id, part number, path relative to the history root.
+type PartRow = (i64, u32, PathBuf);
 
 /// A verified copy of a history. Until [`Relocation::remove_old`] runs, the old
 /// history is untouched and complete.
@@ -57,6 +59,7 @@ impl HistoryStore {
             return Err(Error::Relocate("the new folder overlaps the current one"));
         }
         let rows = self.stored_rows()?;
+        let parts = self.stored_parts()?;
         if let Some(parent) = to_root.parent().filter(|p| !p.as_os_str().is_empty()) {
             fs::create_dir_all(parent)?;
         }
@@ -69,7 +72,7 @@ impl HistoryStore {
             captures: rows.len() as u64,
             bytes: 0,
         };
-        match self.copy_into(&mut copy, &rows) {
+        match self.copy_into(&mut copy, &rows, &parts) {
             Ok(()) => Ok(copy),
             Err(e) => {
                 copy.remove_copy();
@@ -102,7 +105,7 @@ impl HistoryStore {
         Ok(out)
     }
 
-    fn copy_into(&self, copy: &mut Relocation, rows: &[Row]) -> Result<()> {
+    fn copy_into(&self, copy: &mut Relocation, rows: &[Row], parts: &[PartRow]) -> Result<()> {
         let db = copy.new_root.join(DB_FILE);
         let db_text = db
             .to_str()
@@ -111,23 +114,27 @@ impl HistoryStore {
         copy.files.push(PathBuf::from(DB_FILE));
         // A consistent snapshot of the index, taken through the open connection.
         self.conn.execute("VACUUM INTO ?1", [db_text])?;
-        for (_, image, thumb) in rows {
-            for rel in [image, thumb] {
-                if let Some(dir) = rel.parent().filter(|d| !d.as_os_str().is_empty()) {
-                    let target = copy.new_root.join(dir);
-                    if !target.is_dir() {
-                        create_owned_dir(&target)?;
-                        copy.created_dirs.push(dir.to_path_buf());
-                    }
+        let part_files = parts.iter().map(|(_, _, rel)| rel);
+        let files = rows
+            .iter()
+            .flat_map(|(_, image, thumb)| [image, thumb])
+            .chain(part_files);
+        for rel in files {
+            if let Some(dir) = rel.parent().filter(|d| !d.as_os_str().is_empty()) {
+                let target = copy.new_root.join(dir);
+                if !target.is_dir() {
+                    create_owned_dir(&target)?;
+                    copy.created_dirs.push(dir.to_path_buf());
                 }
-                copy.bytes += copy_new(&self.root.join(rel), &copy.new_root.join(rel))?;
-                copy.files.push(rel.clone());
             }
+            copy.bytes += copy_new(&self.root.join(rel), &copy.new_root.join(rel))?;
+            copy.files.push(rel.clone());
         }
-        let copied = HistoryStore::open(&copy.new_root)?.stored_rows()?;
-        if copied.as_slice() != rows {
+        let copied = HistoryStore::open(&copy.new_root)?;
+        if copied.stored_rows()?.as_slice() != rows || copied.stored_parts()?.as_slice() != parts {
             return Err(Error::Relocate("the copied index does not match"));
         }
+        drop(copied);
         for rel in copy.files.iter().filter(|f| f.as_os_str() != DB_FILE) {
             if !same_contents(&self.root.join(rel), &copy.new_root.join(rel))? {
                 return Err(Error::Relocate("a copied file does not match"));
@@ -367,5 +374,49 @@ mod tests {
         reloc.remove_copy();
         assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
         assert_eq!(store.stats().unwrap().count, 1);
+    }
+
+    #[test]
+    fn parts_move_with_their_capture() {
+        let dir = tempfile::tempdir().unwrap();
+        let old_root = dir.path().join("old");
+        let new_root = dir.path().join("new");
+        let mut store = HistoryStore::open(&old_root).unwrap();
+        let a = add(&mut store, "alpha", NOV_2026);
+        store.add_part(a, 1, b"extra").unwrap();
+        let old_part = store.parts(a).unwrap()[0].path.clone();
+
+        let reloc = store.copy_to(&new_root).unwrap();
+        assert_eq!(
+            reloc.bytes,
+            ("alpha".len() + "thumb".len() + "extra".len()) as u64
+        );
+        let copied = HistoryStore::open(&new_root).unwrap();
+        let parts = copied.parts(a).unwrap();
+        assert_eq!(parts.len(), 1);
+        assert!(parts[0].path.starts_with(&new_root));
+        assert_eq!(fs::read(&parts[0].path).unwrap(), b"extra");
+        drop(copied);
+
+        drop(store);
+        assert_eq!(reloc.remove_old(true), 0);
+        assert!(!old_part.exists());
+        assert!(!old_root.exists());
+    }
+
+    #[test]
+    fn a_damaged_part_path_stops_the_move() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = HistoryStore::open(&dir.path().join("h")).unwrap();
+        let a = add(&mut store, "alpha", NOV_2026);
+        store.add_part(a, 1, b"extra").unwrap();
+        store
+            .conn
+            .execute("UPDATE capture_parts SET path = '../x.png'", [])
+            .unwrap();
+        assert!(matches!(
+            store.copy_to(&dir.path().join("new")),
+            Err(Error::Relocate(_))
+        ));
     }
 }

@@ -6,10 +6,13 @@
 //! caller's file name, numbered `(2)`, `(3)` on collision, or the id if unusable). The root is restricted
 //! to the current user only when this module creates it; folders the user picked
 //! and their permissions are never changed. Month folders created here are
-//! restricted to the current user.
+//! restricted to the current user. Images added to a capture in the editor sit
+//! next to it as `<stem>.part<N>.png` (see `parts.rs`).
 
+mod parts;
 mod purge;
 mod relocate;
+pub use parts::PartRecord;
 pub use purge::{PurgePolicy, PurgeReport};
 pub use relocate::Relocation;
 
@@ -58,6 +61,16 @@ END;
 CREATE TRIGGER IF NOT EXISTS captures_au AFTER UPDATE OF ocr_text, notes ON captures BEGIN
     INSERT INTO captures_fts(captures_fts, rowid, ocr_text, notes) VALUES ('delete', old.id, old.ocr_text, old.notes);
     INSERT INTO captures_fts(rowid, ocr_text, notes) VALUES (new.id, new.ocr_text, new.notes);
+END;
+CREATE TABLE IF NOT EXISTS capture_parts (
+    capture_id  INTEGER NOT NULL,
+    part        INTEGER NOT NULL,
+    path        TEXT    NOT NULL,
+    size_bytes  INTEGER NOT NULL,
+    PRIMARY KEY (capture_id, part)
+);
+CREATE TRIGGER IF NOT EXISTS captures_parts_ad AFTER DELETE ON captures BEGIN
+    DELETE FROM capture_parts WHERE capture_id = old.id;
 END;
 ";
 
@@ -307,13 +320,18 @@ impl HistoryStore {
         )
     }
 
-    /// Delete the row and its files. Returns the bytes freed.
+    /// Delete the row and its files (image, thumbnail, parts). Returns the bytes freed.
     pub fn delete(&self, id: i64) -> Result<u64> {
         let record = self.get(id)?.ok_or(Error::NotFound(id))?;
+        let parts = self.part_paths(id)?;
+        // The `captures_parts_ad` trigger removes the part rows.
         self.conn
             .execute("DELETE FROM captures WHERE id = ?1", [id])?;
         remove_quietly(&record.image_path);
         remove_quietly(&record.thumb_path);
+        for part in &parts {
+            remove_quietly(part);
+        }
         Ok(record.size_bytes)
     }
 
