@@ -1,6 +1,7 @@
 <script lang="ts">
   import Icon from '../lib/Icon.svelte';
   import { t, type StringKey } from '../lib/i18n';
+  import { tooltip } from '../lib/tooltip';
   import type { AddMode, EditorAction } from './api';
   import AddCaptureMenu from './AddCaptureMenu.svelte';
   import { TOOL_KEYS } from './model/keymap';
@@ -53,7 +54,7 @@
     {#each GROUPS as group, g (g)}
       {#if g > 0}<span class="rule" aria-hidden="true"></span>{/if}
       {#each group as x (x)}
-        <IconButton icon={x} label={toolLabel(x)} keys={keyOf[x]} pressed={tool === x} align={g === 0 ? 'start' : 'center'} onclick={() => onTool(x)} />
+        <IconButton icon={x} label={toolLabel(x)} keys={keyOf[x]} pressed={tool === x} onclick={() => onTool(x)} />
       {/each}
     {/each}
     <span class="rule" aria-hidden="true"></span>
@@ -70,13 +71,20 @@
     <span class="rule" aria-hidden="true"></span>
     <IconButton icon="saveAs" label={t('editor.saveAs')} keys={shiftMod('S')} disabled={busy} onclick={() => onAction('saveAs')} />
     <IconButton icon="save" label={t('editor.save')} keys={mod('S')} disabled={busy} onclick={() => onAction('save')} />
-    <button class="copy" type="button" disabled={busy} aria-keyshortcuts={mod('C')} onclick={() => onAction('copy')}>
+    <button
+      class="copy"
+      type="button"
+      disabled={busy}
+      aria-keyshortcuts={mod('C')}
+      onclick={() => onAction('copy')}
+      use:tooltip={{ label: t('editor.copyTip') }}
+    >
       <Icon name="copy" size={16} />
       <span>{t('editor.copy')}</span>
       <kbd>{mod('C')}</kbd>
     </button>
     <span class="rule" aria-hidden="true"></span>
-    <IconButton icon="panel" label={t('editor.togglePanel')} pressed={panelOpen} soft align="end" onclick={onTogglePanel} />
+    <IconButton icon="panel" label={t('editor.togglePanel')} pressed={panelOpen} soft onclick={onTogglePanel} />
   </div>
 </header>
 

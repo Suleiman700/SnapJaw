@@ -1,5 +1,6 @@
 <script lang="ts">
   import { t } from '../lib/i18n';
+  import { tooltip } from '../lib/tooltip';
   import type { IconName } from '../lib/icons';
   import { ARROW_HEADS, type ArrowHead } from './model/arrow';
   import { FONT_RANGE, WIDTH_RANGE } from './model/slider';
@@ -57,12 +58,12 @@
           role="radio"
           aria-checked={style.color.toLowerCase() === c}
           aria-label={c}
-          title={c}
+          use:tooltip={{ label: c }}
           style:--c={c}
           onclick={() => onStyle({ color: c })}
         ></button>
       {/each}
-      <label class="swatch custom" class:on={custom} title={t('editor.style.customColor')} style:--c={custom ? style.color : undefined}>
+      <label class="swatch custom" class:on={custom} style:--c={custom ? style.color : undefined} use:tooltip={{ label: t('editor.style.customColor') }}>
         <input type="color" value={style.color} aria-label={t('editor.style.customColor')} onchange={(e) => onStyle({ color: e.currentTarget.value })} />
       </label>
     </div>

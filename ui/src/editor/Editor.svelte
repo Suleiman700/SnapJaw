@@ -3,6 +3,7 @@
   import ConfirmDialog from '../lib/ConfirmDialog.svelte';
   import { t } from '../lib/i18n';
   import { loadRgba } from '../lib/images';
+  import { tooltip } from '../lib/tooltip';
   import * as api from './api';
   import { flattenPng } from './flatten';
   import { closePlan, escapeStep } from './model/close';
@@ -803,7 +804,7 @@
         onBackground={(bg) => change(setBackground(doc, bg))}
         onPadding={(p, isLive) => change(setPadding(doc, p), isLive)}
       />
-      <span class="readout" title={t('editor.status.outputTitle')}>{t('editor.status.size', { width: out.width, height: out.height })}</span>
+      <span class="readout" use:tooltip={{ label: t('editor.status.outputTitle'), side: 'above' }}>{t('editor.status.size', { width: out.width, height: out.height })}</span>
       {#if out.width !== init.width || out.height !== init.height}
         <span class="readout muted">{t('editor.status.image', { width: init.width, height: init.height })}</span>
       {/if}
@@ -812,11 +813,16 @@
     {#if init}
       <div class="zoom">
         <IconButton icon="minus" label={t('editor.zoomOut')} keys={isMac ? '⌘−' : 'Ctrl+−'} tip="above" onclick={() => run({ kind: 'zoomOut' })} />
-        <button class="pct" type="button" title={t('editor.zoomActual')} onclick={() => run({ kind: 'zoomActual' })}>
+        <button
+          class="pct"
+          type="button"
+          onclick={() => run({ kind: 'zoomActual' })}
+          use:tooltip={{ label: t('editor.zoomActual'), keys: isMac ? '⌘1' : 'Ctrl+1', side: 'above' }}
+        >
           {t('editor.status.zoom', { zoom: Math.round(view.zoom * density * 100) })}
         </button>
         <IconButton icon="plus" label={t('editor.zoomIn')} keys={isMac ? '⌘+' : 'Ctrl++'} tip="above" onclick={() => run({ kind: 'zoomIn' })} />
-        <IconButton icon="fit" label={t('editor.zoomFit')} keys={isMac ? '⌘0' : 'Ctrl+0'} tip="above" align="end" onclick={() => run({ kind: 'zoomFit' })} />
+        <IconButton icon="fit" label={t('editor.zoomFit')} keys={isMac ? '⌘0' : 'Ctrl+0'} tip="above" onclick={() => run({ kind: 'zoomFit' })} />
       </div>
     {/if}
   </footer>

@@ -1,6 +1,7 @@
 <script lang="ts">
   import Icon from '../lib/Icon.svelte';
   import type { IconName } from '../lib/icons';
+  import { tooltip } from '../lib/tooltip';
 
   let {
     icon,
@@ -9,7 +10,6 @@
     pressed,
     disabled = false,
     tip = 'below',
-    align = 'center',
     role,
     soft = false,
     onclick,
@@ -21,9 +21,8 @@
     /** Set for toggles and tools; leave undefined for plain actions. */
     pressed?: boolean;
     disabled?: boolean;
+    /** Preferred tooltip side (it flips and stays inside the window). */
     tip?: 'below' | 'above';
-    /** Tooltip alignment, so tips at the window edges stay on screen. */
-    align?: 'center' | 'start' | 'end';
     role?: 'radio';
     /** Quieter pressed state, for view toggles next to tools. */
     soft?: boolean;
@@ -42,9 +41,9 @@
   aria-checked={role ? pressed : undefined}
   {disabled}
   {onclick}
+  use:tooltip={{ label, keys, side: tip }}
 >
   <Icon name={icon} />
-  <span class="tip {tip} {align}" aria-hidden="true">{label}{#if keys}<kbd>{keys}</kbd>{/if}</span>
 </button>
 
 <style>
@@ -95,74 +94,9 @@
     background: var(--accent-soft);
   }
 
-  .tip {
-    position: absolute;
-    z-index: 40;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding-block: 4px;
-    padding-inline: 8px;
-    border-radius: 6px;
-    background: var(--tip-bg);
-    color: var(--tip-text);
-    font-size: 12px;
-    font-weight: 500;
-    line-height: 1.3;
-    white-space: nowrap;
-    pointer-events: none;
-    opacity: 0;
-    transition: opacity 100ms ease;
-  }
-
-  .below {
-    inset-block-start: calc(100% + 8px);
-  }
-
-  .above {
-    inset-block-end: calc(100% + 8px);
-  }
-
-  .center {
-    inset-inline-start: 50%;
-    translate: -50% 0;
-  }
-
-  :global([dir='rtl']) .center {
-    translate: 50% 0;
-  }
-
-  .start {
-    inset-inline-start: 0;
-  }
-
-  .end {
-    inset-inline-end: 0;
-  }
-
-  .ib:hover .tip,
-  .ib:focus-visible .tip {
-    opacity: 1;
-    transition-delay: 450ms;
-  }
-
-  kbd {
-    padding-inline: 4px;
-    border-radius: 3px;
-    background: color-mix(in srgb, currentColor 16%, transparent);
-    font-family: var(--mono);
-    font-size: 11px;
-  }
-
   @media (prefers-reduced-motion: reduce) {
-    .ib,
-    .tip {
+    .ib {
       transition: none;
-    }
-
-    .ib:hover .tip,
-    .ib:focus-visible .tip {
-      transition-delay: 0ms;
     }
   }
 </style>

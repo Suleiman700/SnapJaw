@@ -1,5 +1,6 @@
 <script lang="ts">
   import { t } from '../lib/i18n';
+  import { tooltip } from '../lib/tooltip';
   import { MAX_PADDING } from './model/shapes';
 
   let {
@@ -28,7 +29,7 @@
 </script>
 
 <div class="canvas-control">
-  <button class="chip" aria-expanded={open} aria-haspopup="dialog" title={t('editor.canvas.title')} onclick={onToggle}>
+  <button class="chip" aria-expanded={open} aria-haspopup="dialog" onclick={onToggle} use:tooltip={{ label: t('editor.canvas.tip'), side: 'above' }}>
     <span class="dot" class:clear={background === null} style:background={background ?? undefined} aria-hidden="true"></span>
     {t('editor.canvas.title')}
     {#if padding > 0}<span class="pad">+{padding}</span>{/if}
@@ -44,13 +45,13 @@
             class:clear={p.value === null}
             role="radio"
             aria-checked={background === p.value}
-            title={t(p.label)}
+            use:tooltip={{ label: t(p.label) }}
             aria-label={t(p.label)}
             style:background={p.value ?? undefined}
             onclick={() => onBackground(p.value)}
           ></button>
         {/each}
-        <label class="well custom" class:on={custom} title={t('editor.canvas.custom')} style:--pick={custom ? background : undefined}>
+        <label class="well custom" class:on={custom} style:--pick={custom ? background : undefined} use:tooltip={{ label: t('editor.canvas.custom') }}>
           <input
             type="color"
             aria-label={t('editor.canvas.custom')}
