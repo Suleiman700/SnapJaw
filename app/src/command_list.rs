@@ -24,6 +24,7 @@ pub const COMMANDS: &[&str] = &[
     "ocr_status",
     "ocr_recognize",
     "ocr_recognize_png",
+    "ocr_boxes",
     "pin_init",
     "pin_zoom",
     "pin_edit",

@@ -127,6 +127,7 @@ pub fn run() {
             ocr::ocr_status,
             ocr::ocr_recognize,
             ocr::ocr_recognize_png,
+            ocr::ocr_boxes,
             pin::pin_init,
             pin::pin_zoom,
             pin::pin_edit,

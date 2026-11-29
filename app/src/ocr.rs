@@ -10,7 +10,8 @@ use crate::output_files;
 use crate::work;
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
-use snapjaw_core::ocr::{self, Availability, OcrEngine};
+use snapjaw_core::geometry::Rect;
+use snapjaw_core::ocr::{self, Availability, OcrEngine, RecognizedLine};
 use std::sync::Arc;
 use std::time::Instant;
 use tauri::ipc::Request;
@@ -113,8 +114,8 @@ pub async fn ocr_status(app: AppHandle) -> Result<OcrStatus, String> {
     work::blocking(move || Ok(OcrStatus::from(engine.availability()))).await
 }
 
-/// A box in image pixels from the editor (fractions allowed).
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+/// A box in image pixels from or for the editor (fractions allowed).
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
 pub struct Area {
     pub x: f64,
     pub y: f64,
@@ -148,6 +149,69 @@ pub async fn ocr_recognize(
     .await?;
     store_text(&app, id, &text)?;
     Ok(text)
+}
+
+/// The text boxes of `lines` (recognised in `area` of the image) in image pixels.
+pub fn boxes_in_image(lines: &[RecognizedLine], area: Rect) -> Vec<Area> {
+    ocr::text_boxes(lines)
+        .into_iter()
+        .map(|b| b.offset(f64::from(area.x), f64::from(area.y)))
+        .filter(|b| b.width > 0.0 && b.height > 0.0)
+        .map(|b| Area {
+            x: b.x,
+            y: b.y,
+            width: b.width,
+            height: b.height,
+        })
+        .collect()
+}
+
+/// Where the text is in `area` of the calling editor's capture (image pixels):
+/// word boxes, or line boxes where the engine gives no words. For "Erase text";
+/// the text itself is not returned, stored or logged.
+#[tauri::command]
+pub async fn ocr_boxes(
+    window: WebviewWindow,
+    app: AppHandle,
+    area: Area,
+) -> Result<Vec<Area>, String> {
+    let id = editor::doc_id_of(window.label()).ok_or("Not an editor window.")?;
+    let image = app
+        .state::<Docs>()
+        .image(id)
+        .ok_or("This capture is no longer open.")?;
+    let engine = Arc::clone(&app.state::<Ocr>().0);
+    work::blocking(move || {
+        let rect = ocr::pixel_area(
+            area.x,
+            area.y,
+            area.width,
+            area.height,
+            image.width(),
+            image.height(),
+        )
+        .ok_or("The selected area is outside the image.")?;
+        let part = ocr::crop_area(&image, Some(rect)).map_err(|e| user_message(&e))?;
+        let started = Instant::now();
+        match engine.recognize_lines(&part) {
+            Ok(lines) => {
+                let boxes = boxes_in_image(&lines, rect);
+                tracing::info!(
+                    width = part.width(),
+                    height = part.height(),
+                    ms = started.elapsed().as_millis() as u64,
+                    boxes = boxes.len(),
+                    "text boxes found"
+                );
+                Ok(boxes)
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "text box recognition failed");
+                Err(user_message(&e))
+            }
+        }
+    })
+    .await
 }
 
 /// Recognise text in a flattened PNG from the calling editor (a capture with
@@ -235,6 +299,51 @@ mod tests {
         assert_eq!(
             result_toast(&Err("Install it.".into()), false),
             "Install it."
+        );
+    }
+
+    #[test]
+    fn boxes_move_from_the_area_into_the_image() {
+        use snapjaw_core::ocr::PixelBox;
+        let b = |x, y, width, height| PixelBox {
+            x,
+            y,
+            width,
+            height,
+        };
+        let lines = vec![
+            RecognizedLine {
+                bounds: b(0.0, 0.0, 50.0, 10.0),
+                words: vec![b(1.0, 2.0, 20.0, 8.0), b(30.0, 2.0, 0.0, 8.0)],
+                text: "secret".into(),
+            },
+            RecognizedLine {
+                bounds: b(0.5, 20.0, 40.0, 10.0),
+                words: Vec::new(),
+                text: "x".into(),
+            },
+        ];
+        let boxes = boxes_in_image(&lines, Rect::new(100, 200, 60, 40));
+        assert_eq!(
+            boxes,
+            vec![
+                Area {
+                    x: 101.0,
+                    y: 202.0,
+                    width: 20.0,
+                    height: 8.0
+                },
+                Area {
+                    x: 100.5,
+                    y: 220.0,
+                    width: 40.0,
+                    height: 10.0
+                }
+            ]
+        );
+        assert_eq!(
+            serde_json::to_string(&boxes[0]).unwrap(),
+            r#"{"x":101.0,"y":202.0,"width":20.0,"height":8.0}"#
         );
     }
 
