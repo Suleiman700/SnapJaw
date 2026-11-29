@@ -4,7 +4,7 @@
 
 import type { BlurMode, Box, Doc, Point, Shape } from './model/types';
 import { arrowShape } from './model/arrow';
-import { canvasBox, imageBox } from './model/canvas';
+import { canvasBox, pixelsBox } from './model/canvas';
 import { bounds, handlePoints, stepNumber } from './model/shapes';
 import { FONT_FAMILY, LINE_HEIGHT, fontFor } from './model/style';
 import { toScreen, type View } from './model/viewport';
@@ -14,6 +14,23 @@ export const CROP_SHADE = 'rgba(0, 0, 0, 0.6)';
 export const SELECTION = '#1f7aff';
 
 type BlurShape = Extract<Shape, { kind: 'blur' }>;
+
+/** The capture's pixels and those of the captures added to it, by part number. */
+export interface Pixels {
+  base: CanvasImageSource;
+  parts: ReadonlyMap<number, CanvasImageSource>;
+}
+
+/** The capture, then every added capture (image elements), in image coordinates.
+ *  Image elements are drawn here, below every annotation. */
+export function drawPixels(ctx: CanvasRenderingContext2D, pixels: Pixels, doc: Doc): void {
+  ctx.drawImage(pixels.base, 0, 0);
+  for (const s of doc.shapes) {
+    if (s.kind !== 'image') continue;
+    const source = pixels.parts.get(s.part);
+    if (source) ctx.drawImage(source, s.box.x, s.box.y, s.box.width, s.box.height);
+  }
+}
 
 export function intersect(a: Box, b: Box): Box | null {
   const x1 = Math.max(a.x, b.x);
@@ -61,16 +78,17 @@ export function layers(doc: Doc): Layers {
   for (const s of doc.shapes) {
     if (s.kind === 'blur') out.blurs.push(s);
     else if (s.kind === 'spotlight') out.spotlights.push(s.box);
-    else out.marks.push(s);
+    else if (s.kind !== 'image') out.marks.push(s);
   }
   return out;
 }
 
 
-/** Everything in `doc` on top of the already-drawn capture. `scratch` is a spare canvas. */
-export function drawAnnotations(ctx: CanvasRenderingContext2D, base: CanvasImageSource, doc: Doc, scratch: HTMLCanvasElement): void {
+/** Everything in `doc` on top of the already-drawn pixels (`drawPixels`).
+ *  `scratch` is a spare canvas. */
+export function drawAnnotations(ctx: CanvasRenderingContext2D, pixels: Pixels, doc: Doc, scratch: HTMLCanvasElement): void {
   const { blurs, spotlights, marks } = layers(doc);
-  for (const b of blurs) drawBlur(ctx, base, doc, b, scratch);
+  for (const b of blurs) drawBlur(ctx, pixels, doc, b, scratch);
   if (spotlights.length > 0) {
     ctx.save();
     ctx.fillStyle = SPOTLIGHT_DIM;
@@ -81,11 +99,10 @@ export function drawAnnotations(ctx: CanvasRenderingContext2D, base: CanvasImage
   for (const s of marks) drawMark(ctx, doc, s);
 }
 
-function drawBlur(ctx: CanvasRenderingContext2D, base: CanvasImageSource, doc: Doc, s: BlurShape, scratch: HTMLCanvasElement): void {
-  // Only the image has pixels to blur: clamp to it (outside, the canvas
-  // background shows). Source rectangles outside the image also draw nothing
-  // in some engines.
-  const box = intersect(s.box, imageBox(doc));
+function drawBlur(ctx: CanvasRenderingContext2D, pixels: Pixels, doc: Doc, s: BlurShape, scratch: HTMLCanvasElement): void {
+  // Only the captures have pixels to blur: clamp to them (outside, the canvas
+  // background shows).
+  const box = intersect(s.box, pixelsBox(doc));
   if (!box) return;
   const plan = blurPlan(box, s.block, s.mode);
   scratch.width = plan.sw;
@@ -93,7 +110,12 @@ function drawBlur(ctx: CanvasRenderingContext2D, base: CanvasImageSource, doc: D
   const small = scratch.getContext('2d')!;
   small.imageSmoothingEnabled = true;
   small.clearRect(0, 0, plan.sw, plan.sh);
-  small.drawImage(base, box.x, box.y, box.width, box.height, 0, 0, plan.sw, plan.sh);
+  // The pixels under the area, captures added to it included, at the small size.
+  const kx = plan.sw / box.width;
+  const ky = plan.sh / box.height;
+  small.setTransform(kx, 0, 0, ky, -box.x * kx, -box.y * ky);
+  drawPixels(small, pixels, doc);
+  small.setTransform(1, 0, 0, 1, 0, 0);
   ctx.save();
   ctx.imageSmoothingEnabled = plan.smooth;
   ctx.drawImage(scratch, 0, 0, plan.sw, plan.sh, box.x, box.y, box.width, box.height);

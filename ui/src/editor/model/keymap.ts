@@ -26,7 +26,8 @@ export type Command =
         | 'escape'
         | 'close'
         | 'smaller'
-        | 'larger';
+        | 'larger'
+        | 'addCapture';
     };
 
 /** Physical keys (`code`), so layouts and Option-combinations do not matter. */
@@ -71,6 +72,8 @@ export function commandFor(e: KeyLike, isMac: boolean): Command | null {
         return { kind: 'zoomActual' };
       case 'KeyW':
         return { kind: 'close' };
+      case 'KeyA':
+        return e.shiftKey ? { kind: 'addCapture' } : null;
       default:
         return null;
     }

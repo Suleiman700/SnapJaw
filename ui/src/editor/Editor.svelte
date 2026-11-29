@@ -21,7 +21,8 @@
     serialize,
     styleFrom,
   } from './model/shapes';
-  import { canvasBox, imageBox, setBackground, setCrop, setPadding } from './model/canvas';
+  import { canvasBox, imageBox, outputScale, setBackground, setCrop, setPadding } from './model/canvas';
+  import { addImage, isImage, keepParts, partsInUse } from './model/images';
   import { FONT_RANGE, WIDTH_RANGE, stepValue } from './model/slider';
   import { recall, remember, type ToolMemory } from './model/toolstyle';
   import { FONT_FAMILY, HIGHLIGHTER_FACTOR, defaultStyle, fontFor, layoutText, toHex } from './model/style';
@@ -29,7 +30,7 @@
   import type { Doc, Point, Shape, Style, Tool } from './model/types';
   import { canRedo, canUndo, commit, commitFrom, live, redo, start, undo, type History } from './model/undo';
   import { centerBox, fitBox, panBy, toImage, toScreen, zoomAt, type View } from './model/viewport';
-  import { checkerPattern, drawAnnotations, drawCropShade, drawSelection, drawSheet, intersect } from './render';
+  import { checkerPattern, drawAnnotations, drawCropShade, drawPixels, drawSelection, drawSheet, intersect, type Pixels } from './render';
   import CanvasControl from './CanvasControl.svelte';
   import IconButton from './IconButton.svelte';
   import SidePanel from './SidePanel.svelte';
@@ -76,6 +77,8 @@
 
   // Imperative drawing state (not rendered by Svelte).
   let base: HTMLCanvasElement | null = null;
+  /** Pixels of the captures added to this one, by part number. */
+  const parts = new Map<number, HTMLCanvasElement>();
   const scratch = document.createElement('canvas');
   const measureCtx = document.createElement('canvas').getContext('2d')!;
   let gesture: Gesture = IDLE;
@@ -94,6 +97,9 @@
   const doc = $derived(hist.present);
   const sheet = $derived(canvasBox(doc));
   let canvasOpen = $state(false);
+  let addOpen = $state(false);
+  /** An "Add capture" is running (the window is hidden meanwhile). */
+  let adding = false;
   let checker: { key: string; pattern: CanvasPattern | null } | null = null;
   const selectedShape = $derived(selected ? (findShape(doc, selected) ?? null) : null);
 
@@ -143,14 +149,16 @@
     if (text?.id) shown = removeShape(shown, text.id);
     // The canvas sheet: the image plus whatever annotations reach past it.
     const box = canvasBox(shown);
-    const extended = box.x < 0 || box.y < 0 || box.width > init.width || box.height > init.height;
+    // With added captures the layout speaks for itself: no capture edge.
+    const extended =
+      !shown.shapes.some(isImage) && (box.x < 0 || box.y < 0 || box.width > init.width || box.height > init.height);
     const sheetRect = deviceRect(box, dpr);
     drawSheet(ctx, sheetRect, shown.background ?? checkerFill(ctx, dpr), themeColor('--sheet-shadow', 'rgba(0,0,0,0.3)'), dpr);
     ctx.setTransform(dpr * view.zoom, 0, 0, dpr * view.zoom, dpr * view.panX, dpr * view.panY);
     // Crisp pixels when zoomed in, smooth when zoomed out.
     ctx.imageSmoothingEnabled = view.zoom * dpr < 2;
-    ctx.drawImage(base, 0, 0);
-    drawAnnotations(ctx, base, shown, scratch);
+    drawPixels(ctx, pixels()!, shown);
+    drawAnnotations(ctx, pixels()!, shown, scratch);
     const crop = gesture.kind === 'crop' ? gesture.box : shown.crop;
     if (crop) drawCropShade(ctx, shown, crop, view.zoom);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -168,6 +176,11 @@
     const sel = selected ? findShape(shown, selected) : undefined;
     // Every tool can grab shapes, so the selection shows with every tool.
     if (sel && !text) drawSelection(ctx, sel, view);
+  }
+
+  /** The capture and the captures added to it (`null` until loaded). */
+  function pixels(): Pixels | null {
+    return base ? { base, parts } : null;
   }
 
   /** An image-space box in whole device pixels. */
@@ -222,6 +235,7 @@
   function onPointerDown(e: PointerEvent) {
     if (!base || !canvas) return;
     canvasOpen = false;
+    addOpen = false;
     if (text) {
       commitText();
       return;
@@ -347,7 +361,8 @@
 
   function setStyle(patch: Partial<Style>, isLive = false) {
     style = { ...style, ...patch };
-    toolMemory = remember(toolMemory, selectedShape?.kind ?? tool, patch);
+    const owner = selectedShape && selectedShape.kind !== 'image' ? selectedShape.kind : tool;
+    toolMemory = remember(toolMemory, owner, patch);
     if (text) {
       if (patch.color) text.color = patch.color;
       if (patch.fontSize) text.fontSize = patch.fontSize;
@@ -382,10 +397,29 @@
     message = '';
   }
 
-  function pickColor(p: Point) {
-    if (!base || p.x < 0 || p.y < 0 || p.x >= base.width || p.y >= base.height) return;
+  /** The pixel shown at `p`: the topmost added capture there, else the capture. */
+  function sampleAt(p: Point): [number, number, number] | null {
+    if (!base) return null;
+    for (let i = doc.shapes.length - 1; i >= 0; i -= 1) {
+      const s = doc.shapes[i];
+      const source = s.kind === 'image' ? parts.get(s.part) : undefined;
+      if (s.kind !== 'image' || !source) continue;
+      const { x, y, width, height } = s.box;
+      if (p.x < x || p.y < y || p.x >= x + width || p.y >= y + height) continue;
+      const px = Math.min(s.pw - 1, Math.floor(((p.x - x) / width) * s.pw));
+      const py = Math.min(s.ph - 1, Math.floor(((p.y - y) / height) * s.ph));
+      const [r, g, b] = source.getContext('2d')!.getImageData(px, py, 1, 1).data;
+      return [r, g, b];
+    }
+    if (p.x < 0 || p.y < 0 || p.x >= base.width || p.y >= base.height) return null;
     const [r, g, b] = base.getContext('2d')!.getImageData(Math.floor(p.x), Math.floor(p.y), 1, 1).data;
-    const color = toHex(r, g, b);
+    return [r, g, b];
+  }
+
+  function pickColor(p: Point) {
+    const rgb = sampleAt(p);
+    if (!rgb) return;
+    const color = toHex(...rgb);
     setStyle({ color });
     message = t('editor.picked', { color });
   }
@@ -457,15 +491,51 @@
       case 'larger':
         stepSize(1);
         break;
+      case 'addCapture':
+        void addCapture('region');
+        break;
     }
+  }
+
+  /** Hide the editor, capture, and place the result next to the content
+   *  (`onPartAdded`). Esc in the capture brings the editor back unchanged. */
+  async function addCapture(mode: api.AddMode) {
+    addOpen = false;
+    if (busy || closing || adding || !base) return;
+    commitText();
+    gesture = IDLE;
+    adding = true;
+    message = '';
+    try {
+      await api.addCapture(mode);
+    } catch (err) {
+      message = t('common.failed', { reason: String(err) });
+    } finally {
+      adding = false;
+    }
+  }
+
+  async function placePart(part: api.PartInit) {
+    try {
+      parts.set(part.key, await loadRgba(part.url, part.width, part.height));
+    } catch {
+      message = t('editor.add.failed');
+      return;
+    }
+    const added = addImage(doc, part.key, part.width, part.height, part.scale);
+    apply(added.doc);
+    selected = added.id;
+    message = t('editor.add.added');
+    fitView();
   }
 
   function onKeyDown(e: KeyboardEvent) {
     if (confirmDelete) return;
     const target = e.target as HTMLElement | null;
-    if (canvasOpen && e.key === 'Escape') {
+    if ((canvasOpen || addOpen) && e.key === 'Escape') {
       e.preventDefault();
       canvasOpen = false;
+      addOpen = false;
       return;
     }
     if (target?.closest('textarea, input, select')) {
@@ -508,19 +578,19 @@
     try {
       switch (action) {
         case 'copy':
-          await api.copyPng(await flattenPng(doc, base));
+          await api.copyPng(await flattenPng(doc, pixels()!));
           message = t('editor.copied');
           break;
         case 'save':
         case 'saveAs': {
           const saving = doc;
-          const reply = await (action === 'save' ? api.save : api.saveAs)(await flattenPng(saving, base));
+          const reply = await (action === 'save' ? api.save : api.saveAs)(await flattenPng(saving, pixels()!));
           if (reply.status === 'saved') savedDoc = saving;
           message = replyText(reply);
           break;
         }
         case 'pin':
-          await api.pin(await flattenPng(doc, base));
+          await api.pin(await flattenPng(doc, pixels()!));
           message = t('editor.pinned');
           break;
         case 'reveal':
@@ -560,7 +630,7 @@
     const plan = closePlan({ deleted, savedDoc, doc });
     if (base && plan.copy) {
       try {
-        await api.keep(await flattenPng(doc, base), plan.save);
+        await api.keep(await flattenPng(doc, pixels()!), plan.save);
       } catch (err) {
         closing = false;
         message = t('common.failed', { reason: String(err) });
@@ -568,11 +638,22 @@
       }
     }
     try {
-      await api.close(isEmpty(doc) ? null : serialize(doc), notes);
+      await api.close(isEmpty(doc) ? null : serialize(doc), notes, partsInUse(doc));
     } catch {
       closing = false;
       message = t('editor.closeFailed');
     }
+  }
+
+  /** OCR of the crop or the whole image; with added captures, of the flattened
+   *  pixels (captures only, no annotations) so their text is found too. */
+  async function recognize(): Promise<string> {
+    const px = pixels();
+    if (px && doc.shapes.some(isImage)) {
+      const pixelsOnly = { ...doc, shapes: doc.shapes.filter(isImage), background: null };
+      return api.ocrRecognizePng(await flattenPng(pixelsOnly, px, { annotations: false }));
+    }
+    return api.ocrRecognize(doc.crop && intersect(doc.crop, imageBox(doc)));
   }
 
   function onNotes(value: string) {
@@ -591,7 +672,18 @@
         return;
       }
       base = await loadRgba(i.imageUrl, i.width, i.height);
-      hist = start(parseDoc(i.annotations, i.width, i.height));
+      // Added captures whose pixels cannot be loaded are left out.
+      await Promise.all(
+        i.parts.map((p) =>
+          loadRgba(p.url, p.width, p.height).then(
+            (c) => void parts.set(p.key, c),
+            () => undefined,
+          ),
+        ),
+      );
+      let stored = keepParts(parseDoc(i.annotations, i.width, i.height), new Set(parts.keys()));
+      if (stored.scale === null && i.scale !== null) stored = { ...stored, scale: i.scale };
+      hist = start(stored);
       if (i.saved) savedDoc = hist.present;
       notes = i.notes;
       init = lateHistory === undefined ? i : { ...i, historyId: lateHistory };
@@ -608,12 +700,14 @@
       lateHistory = historyId;
       if (init) init = { ...init, historyId };
     });
+    const unlistenPart = api.onPartAdded((part) => void placePart(part));
     const wheel = (e: WheelEvent) => onWheel(e);
     const target = canvas;
     target?.addEventListener('wheel', wheel, { passive: false });
     return () => {
       void unlisten.then((f) => f());
       void unlistenHistory.then((f) => f());
+      void unlistenPart.then((f) => f());
       target?.removeEventListener('wheel', wheel);
     };
   });
@@ -634,6 +728,9 @@
     onRedo={() => run({ kind: 'redo' })}
     onAction={(a) => void act(a)}
     onTogglePanel={() => (panelOpen = !panelOpen)}
+    {addOpen}
+    onToggleAdd={() => (addOpen = !addOpen)}
+    onAdd={(mode) => void addCapture(mode)}
   />
   <div class="work">
   <div class="jaw">
@@ -686,13 +783,15 @@
       historyOn={init?.historyId != null}
       {ocr}
       {onNotes}
-      onRecognize={() => api.ocrRecognize(doc.crop && intersect(doc.crop, imageBox(doc)))}
+      onRecognize={recognize}
       onCopyText={(value) => api.copyText(value)}
     />
   {/if}
   <footer class="status">
     {#if init}
-      {@const out = doc.crop ?? sheet}
+      {@const box = doc.crop ?? sheet}
+      {@const k = outputScale(doc)}
+      {@const out = { width: Math.round(box.width * k), height: Math.round(box.height * k) }}
       <CanvasControl
         open={canvasOpen}
         background={doc.background}

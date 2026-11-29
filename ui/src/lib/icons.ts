@@ -20,6 +20,7 @@ export const ICONS = {
   saveAs: 'M5 4h11l3 3v5M5 4v16h6M8 4v5h7V4M14 18h7M18 15l3 3-3 3',
   pin: 'M9 4h6l-1 6 3 3H7l3-3zM12 13v7',
   folder: 'M3 6h6l2 2h10v11H3z',
+  addCapture: 'M3.5 6.5h10v11h-10zM18.5 8.5v7M15 12h7',
   trash: 'M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3',
   star: 'M12 3l2.8 5.9 6.2.8-4.6 4.3 1.2 6.2L12 17.3 6.4 20.2l1.2-6.2L3 9.7l6.2-.8z',
   zoomIn: 'M11 5a6 6 0 1 0 0 12a6 6 0 1 0 0-12zM20 20l-4.5-4.5M8 11h6M11 8v6',

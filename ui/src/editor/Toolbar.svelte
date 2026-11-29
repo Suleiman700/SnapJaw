@@ -1,7 +1,8 @@
 <script lang="ts">
   import Icon from '../lib/Icon.svelte';
   import { t, type StringKey } from '../lib/i18n';
-  import type { EditorAction } from './api';
+  import type { AddMode, EditorAction } from './api';
+  import AddCaptureMenu from './AddCaptureMenu.svelte';
   import { TOOL_KEYS } from './model/keymap';
   import type { Tool } from './model/types';
   import IconButton from './IconButton.svelte';
@@ -18,6 +19,9 @@
     onRedo,
     onAction,
     onTogglePanel,
+    addOpen,
+    onToggleAdd,
+    onAdd,
   }: {
     tool: Tool;
     busy: boolean;
@@ -30,6 +34,9 @@
     onRedo: () => void;
     onAction: (action: EditorAction) => void;
     onTogglePanel: () => void;
+    addOpen: boolean;
+    onToggleAdd: () => void;
+    onAdd: (mode: AddMode) => void;
   } = $props();
 
   // Tool families: pointer, shapes, freehand and labels, effects, frame and colour.
@@ -55,6 +62,8 @@
   </div>
 
   <div class="actions">
+    <AddCaptureMenu open={addOpen} disabled={busy} keys={shiftMod('A')} onToggle={onToggleAdd} onPick={onAdd} />
+    <span class="rule" aria-hidden="true"></span>
     <IconButton icon="pin" label={t('editor.pin')} disabled={busy} onclick={() => onAction('pin')} />
     <IconButton icon="folder" label={t('editor.reveal')} disabled={busy} onclick={() => onAction('reveal')} />
     <IconButton icon="trash" label={t('editor.delete')} disabled={busy} onclick={() => onAction('delete')} />

@@ -136,6 +136,9 @@
       <span class="hint">{t('editor.style.pickerHint')}</span>
     </div>
   {/if}
+  {#if kind === 'image'}
+    <div class="section"><span class="hint">{t('editor.style.imageHint')}</span></div>
+  {/if}
   {#if kind === 'spotlight'}
     <div class="section"><span class="hint">{t('editor.style.spotlightHint')}</span></div>
   {/if}

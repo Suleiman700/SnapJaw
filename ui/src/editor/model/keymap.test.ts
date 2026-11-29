@@ -30,6 +30,13 @@ describe('keymap', () => {
     expect(commandFor(key('Digit0', { metaKey: true }), true)).toEqual({ kind: 'zoomFit' });
   });
 
+  it('adds a capture with Cmd/Ctrl+Shift+A', () => {
+    expect(commandFor(key('KeyA', { metaKey: true, shiftKey: true }), true)).toEqual({ kind: 'addCapture' });
+    expect(commandFor(key('KeyA', { ctrlKey: true, shiftKey: true }), false)).toEqual({ kind: 'addCapture' });
+    expect(commandFor(key('KeyA', { metaKey: true }), true)).toBeNull();
+    expect(commandFor(key('KeyA', { ctrlKey: true, shiftKey: true }), true)).toBeNull();
+  });
+
   it('steps the size with [ and ]', () => {
     expect(commandFor(key('BracketLeft', { key: '[' }), true)).toEqual({ kind: 'smaller' });
     expect(commandFor(key('BracketRight', { key: ']' }), false)).toEqual({ kind: 'larger' });

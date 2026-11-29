@@ -50,4 +50,11 @@ describe('render helpers', () => {
     expect(l.marks.map((m) => m.id)).toEqual(['s3']);
   });
 
+  it('leaves image elements out of the annotation layers', () => {
+    const image: Shape = { id: 's4', kind: 'image', box: { x: 20, y: 0, width: 5, height: 5 }, part: 1, pw: 5, ph: 5, scale: 1 };
+    const l = layers(addShape(emptyDoc(10, 10), image));
+    expect([...l.blurs, ...l.marks]).toEqual([]);
+    expect(l.spotlights).toEqual([]);
+  });
+
 });
