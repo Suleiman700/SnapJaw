@@ -4,8 +4,8 @@
 
 import type { BlurMode, Box, Doc, Point, Shape } from './model/types';
 import { arrowShape, type ArrowHead } from './model/arrow';
-import { canvasBox, pixelsBox } from './model/canvas';
-import { bounds, handlePoints, stepNumber, stepTail } from './model/shapes';
+import { canvasBox, imageBox, pixelsBox } from './model/canvas';
+import { bounds, clampBox, handlePoints, stepNumber, stepTail } from './model/shapes';
 import { FONT_FAMILY, LINE_HEIGHT, fontFor } from './model/style';
 import { toScreen, type View } from './model/viewport';
 
@@ -14,12 +14,18 @@ export const CROP_SHADE = 'rgba(0, 0, 0, 0.6)';
 export const SELECTION = '#1f7aff';
 
 type BlurShape = Extract<Shape, { kind: 'blur' }>;
+type EraseShape = Extract<Shape, { kind: 'erase' | 'erasetext' }>;
 
 /** The capture's pixels and those of the captures added to it, by part number. */
 export interface Pixels {
   base: CanvasImageSource;
   parts: ReadonlyMap<number, CanvasImageSource>;
+  /** The capture's colour around an area (erase areas with an automatic fill). */
+  autoFill?: (box: Box) => string;
 }
+
+/** Erase fills without a known surrounding colour. */
+const FALLBACK_FILL = '#ffffff';
 
 /** The capture, then every added capture (image elements), in image coordinates.
  *  Image elements are drawn here, below every annotation. */
@@ -68,27 +74,60 @@ export function blurPlan(box: Box, block: number, mode: BlurMode): { sw: number;
 }
 
 export interface Layers {
+  /** Erase areas and erased text, in document order (drawn first: on the capture). */
+  erases: EraseShape[];
   blurs: BlurShape[];
   spotlights: Box[];
   marks: Shape[];
 }
 
 export function layers(doc: Doc): Layers {
-  const out: Layers = { blurs: [], spotlights: [], marks: [] };
+  const out: Layers = { erases: [], blurs: [], spotlights: [], marks: [] };
   for (const s of doc.shapes) {
-    if (s.kind === 'blur') out.blurs.push(s);
+    if (s.kind === 'erase' || s.kind === 'erasetext') out.erases.push(s);
+    else if (s.kind === 'blur') out.blurs.push(s);
     else if (s.kind === 'spotlight') out.spotlights.push(s.box);
     else if (s.kind !== 'image') out.marks.push(s);
   }
   return out;
 }
 
+/** The rectangles that erase areas and erased text fill: inside the capture
+ *  (whose colours they continue), in whole pixels. `autoFill` gives the colour
+ *  around an area with an automatic fill. */
+export function eraseFills(doc: Doc, erases: EraseShape[], autoFill: ((box: Box) => string) | undefined): { box: Box; color: string }[] {
+  const image = imageBox(doc);
+  const out: { box: Box; color: string }[] = [];
+  for (const s of erases) {
+    if (s.kind === 'erase') {
+      const box = clampBox(s.box, image);
+      if (box) out.push({ box, color: s.color ?? autoFill?.(s.box) ?? FALLBACK_FILL });
+      continue;
+    }
+    for (const spot of s.spots) {
+      const box = clampBox(spot, image);
+      if (box) out.push({ box, color: spot.color });
+    }
+  }
+  return out;
+}
+
+function drawErases(ctx: CanvasRenderingContext2D, pixels: Pixels, doc: Doc, erases: EraseShape[]): void {
+  if (erases.length === 0) return;
+  ctx.save();
+  for (const f of eraseFills(doc, erases, pixels.autoFill)) {
+    ctx.fillStyle = f.color;
+    ctx.fillRect(f.box.x, f.box.y, f.box.width, f.box.height);
+  }
+  ctx.restore();
+}
 
 /** Everything in `doc` on top of the already-drawn pixels (`drawPixels`).
  *  `scratch` is a spare canvas. */
 export function drawAnnotations(ctx: CanvasRenderingContext2D, pixels: Pixels, doc: Doc, scratch: HTMLCanvasElement): void {
-  const { blurs, spotlights, marks } = layers(doc);
-  for (const b of blurs) drawBlur(ctx, pixels, doc, b, scratch);
+  const { erases, blurs, spotlights, marks } = layers(doc);
+  drawErases(ctx, pixels, doc, erases);
+  for (const b of blurs) drawBlur(ctx, pixels, doc, b, scratch, erases);
   if (spotlights.length > 0) {
     ctx.save();
     ctx.fillStyle = SPOTLIGHT_DIM;
@@ -99,7 +138,7 @@ export function drawAnnotations(ctx: CanvasRenderingContext2D, pixels: Pixels, d
   for (const s of marks) drawMark(ctx, doc, s);
 }
 
-function drawBlur(ctx: CanvasRenderingContext2D, pixels: Pixels, doc: Doc, s: BlurShape, scratch: HTMLCanvasElement): void {
+function drawBlur(ctx: CanvasRenderingContext2D, pixels: Pixels, doc: Doc, s: BlurShape, scratch: HTMLCanvasElement, erases: EraseShape[]): void {
   // Only the captures have pixels to blur: clamp to them (outside, the canvas
   // background shows).
   const box = intersect(s.box, pixelsBox(doc));
@@ -110,11 +149,13 @@ function drawBlur(ctx: CanvasRenderingContext2D, pixels: Pixels, doc: Doc, s: Bl
   const small = scratch.getContext('2d')!;
   small.imageSmoothingEnabled = true;
   small.clearRect(0, 0, plan.sw, plan.sh);
-  // The pixels under the area, captures added to it included, at the small size.
+  // The pixels under the area, captures added to it and erased parts included,
+  // at the small size.
   const kx = plan.sw / box.width;
   const ky = plan.sh / box.height;
   small.setTransform(kx, 0, 0, ky, -box.x * kx, -box.y * ky);
   drawPixels(small, pixels, doc);
+  drawErases(small, pixels, doc, erases);
   small.setTransform(1, 0, 0, 1, 0, 0);
   ctx.save();
   ctx.imageSmoothingEnabled = plan.smooth;
@@ -222,7 +263,7 @@ function drawMark(ctx: CanvasRenderingContext2D, doc: Doc, s: Shape): void {
       break;
     }
     default:
-      break; // blur and spotlight are drawn as layers
+      break; // effects and spotlights are drawn as layers
   }
   ctx.restore();
 }

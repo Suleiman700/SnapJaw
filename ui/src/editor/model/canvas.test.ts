@@ -39,6 +39,8 @@ describe('shape extent', () => {
   it('covers blur and spotlight areas too', () => {
     const box = { x: -50, y: -50, width: 10, height: 10 };
     expect(extent({ id: 'b', kind: 'blur', box, mode: 'blur', block: 6 })).toEqual(box);
+    expect(extent({ id: 'e', kind: 'erase', box, color: null })).toEqual(box);
+    expect(extent({ id: 't', kind: 'erasetext', box, spots: [] })).toEqual(box);
     expect(extent({ id: 'p', kind: 'spotlight', box })).toEqual(box);
   });
 

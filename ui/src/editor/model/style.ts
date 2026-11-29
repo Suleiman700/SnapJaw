@@ -12,12 +12,22 @@ const scale = (density: number): number => Math.max(1, Math.min(4, density));
 /** Defaults in image pixels; `density` ≈ image pixels per screen point. */
 export function defaultStyle(density: number): Style {
   const d = scale(density);
-  return { color: PALETTE[0], width: Math.round(3 * d), fontSize: Math.round(20 * d), fill: false, blurMode: 'pixelate', arrow: 'plain' };
+  const strength = Math.round(DEFAULT_STRENGTH * d);
+  return {
+    color: PALETTE[0],
+    width: Math.round(3 * d),
+    fontSize: Math.round(20 * d),
+    fill: false,
+    effect: 'pixelate',
+    blurRadius: strength,
+    pixelSize: strength,
+    eraseFill: null,
+    arrow: 'plain',
+  };
 }
 
-
-/** Pixel block size of a new blur area. */
-export const blurBlock = (width: number): number => Math.max(6, width * 4);
+/** Blur and pixelate strength at 1× (image pixels); also for older documents without one. */
+export const DEFAULT_STRENGTH = 8;
 
 export const fontFor = (size: number): string => `600 ${size}px ${FONT_FAMILY}`;
 

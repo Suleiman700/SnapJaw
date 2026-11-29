@@ -72,6 +72,8 @@ export function extent(s: Shape): Box {
     case 'image':
       return s.box;
     case 'blur':
+    case 'erase':
+    case 'erasetext':
     case 'spotlight':
       // Blur has no source pixels outside the image: there it shows the
       // canvas background (drawing clamps it to the image).

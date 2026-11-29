@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { defaultStyle } from './style';
-import { recall, remember } from './toolstyle';
+import { recall, remember, toolFor } from './toolstyle';
 
 describe('per-tool style memory', () => {
   const defaults = defaultStyle(1);
@@ -16,7 +16,7 @@ describe('per-tool style memory', () => {
   });
 
   it('only remembers per-tool fields', () => {
-    const mem = remember({}, 'arrow', { color: '#123456', blurMode: 'blur' });
+    const mem = remember({}, 'arrow', { color: '#123456', effect: 'blur' });
     expect(mem.arrow ?? {}).toEqual({});
   });
 
@@ -24,5 +24,15 @@ describe('per-tool style memory', () => {
     let mem = remember({}, 'rect', { width: 9 });
     mem = remember(mem, 'rect', { fill: true });
     expect(mem.rect).toEqual({ width: 9, fill: true });
+  });
+
+  it('remembers effect strengths and the erase fill for the effects tool', () => {
+    let mem = remember({}, 'blur', { pixelSize: 20, blurRadius: 30, eraseFill: '#ffffff', effect: 'erase' });
+    expect(mem.blur).toEqual({ pixelSize: 20, blurRadius: 30, eraseFill: '#ffffff' });
+    mem = remember(mem, toolFor('erase'), { eraseFill: null });
+    expect(recall(mem, 'blur', defaults, defaults)).toMatchObject({ pixelSize: 20, eraseFill: null });
+    expect(toolFor('erasetext')).toBe('blur');
+    expect(toolFor('blur')).toBe('blur');
+    expect(toolFor('rect')).toBe('rect');
   });
 });

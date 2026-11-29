@@ -10,10 +10,15 @@ export interface Range {
 export const WIDTH_RANGE: Range = { min: 1, max: 64 };
 /** Text size in image pixels (also sizes step badges). */
 export const FONT_RANGE: Range = { min: 10, max: 96 };
+/** Pixel block size of pixelate areas, at native resolution. */
+export const PIXEL_RANGE: Range = { min: 4, max: 64 };
+/** Strength of blur areas, at native resolution. */
+export const BLUR_RANGE: Range = { min: 2, max: 48 };
+export const strengthRange = (mode: 'blur' | 'pixelate'): Range => (mode === 'blur' ? BLUR_RANGE : PIXEL_RANGE);
 /** Positions on a slider track: 0…SLIDER_STEPS. */
 export const SLIDER_STEPS = 1000;
 
-const clamp = (v: number, r: Range): number => Math.min(r.max, Math.max(r.min, v));
+export const clamp = (v: number, r: Range): number => Math.min(r.max, Math.max(r.min, v));
 
 export function toSlider(value: number, r: Range): number {
   const t = (clamp(value, r) - r.min) / (r.max - r.min);

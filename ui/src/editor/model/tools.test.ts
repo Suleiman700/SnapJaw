@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { Shape, Style } from './types';
 import { addShape, emptyDoc, findShape } from './shapes';
-import { IDLE, begin, draftOutline, drag, end, preview, snap45, square } from './tools';
+import { IDLE, begin, draftOutline, drag, end, preview, snap45, square, textEraseArea } from './tools';
 
-const style: Style = { color: '#e5484d', width: 4, fontSize: 20, fill: false, blurMode: 'pixelate', arrow: 'fat' };
+const style: Style = { color: '#e5484d', width: 4, fontSize: 20, fill: false, effect: 'pixelate', blurRadius: 8, pixelSize: 8, eraseFill: null, arrow: 'fat' };
 const rect: Shape = { id: 's1', kind: 'rect', box: { x: 10, y: 10, width: 40, height: 40 }, color: '#000', width: 4, fill: true };
 
 describe('gestures', () => {
@@ -64,6 +64,29 @@ describe('gestures', () => {
     const r = begin(doc, 'step', style, { x: 40, y: 40 }, null, 2);
     expect(r.gesture.kind).toBe('create');
     expect(end(doc, r.gesture)!.doc.shapes[0]).toMatchObject({ kind: 'step', at: { x: 40, y: 40 }, radius: 15 });
+  });
+
+  it('the effects tool draws the chosen effect at its strength', () => {
+    const doc = emptyDoc(200, 200);
+    const draw = (s: Style) => end(doc, drag(begin(doc, 'blur', s, { x: 10, y: 10 }, null, 2).gesture, { x: 60, y: 40 }, false))!.doc.shapes[0];
+    const box = { x: 10, y: 10, width: 50, height: 30 };
+    expect(draw({ ...style, effect: 'pixelate', pixelSize: 12 })).toEqual({ id: 's1', kind: 'blur', box, mode: 'pixelate', block: 12 });
+    expect(draw({ ...style, effect: 'blur', blurRadius: 20 })).toEqual({ id: 's1', kind: 'blur', box, mode: 'blur', block: 20 });
+    expect(draw({ ...style, effect: 'erase' })).toEqual({ id: 's1', kind: 'erase', box, color: null });
+    expect(draw({ ...style, effect: 'erase', eraseFill: '#123456' })).toEqual({ id: 's1', kind: 'erase', box, color: '#123456' });
+  });
+
+  it('erase text is not added on release: the editor finds the text first', () => {
+    const doc = emptyDoc(200, 200);
+    const s = { ...style, effect: 'eraseText' as const };
+    const g = drag(begin(doc, 'blur', s, { x: 10, y: 10 }, null, 2).gesture, { x: 60, y: 40 }, false);
+    expect(draftOutline(g)).toEqual({ x: 10, y: 10, width: 50, height: 30 });
+    expect(end(doc, g)).toBeNull();
+    expect(textEraseArea(g)).toEqual({ x: 10, y: 10, width: 50, height: 30 });
+    const tiny = drag(begin(doc, 'blur', s, { x: 10, y: 10 }, null, 2).gesture, { x: 11, y: 11 }, false);
+    expect(textEraseArea(tiny)).toBeNull();
+    const pixelate = drag(begin(doc, 'blur', style, { x: 10, y: 10 }, null, 2).gesture, { x: 60, y: 40 }, false);
+    expect(textEraseArea(pixelate)).toBeNull();
   });
 
   it('blur and spotlight drafts show their area while dragging', () => {

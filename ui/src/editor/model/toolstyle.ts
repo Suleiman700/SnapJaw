@@ -1,10 +1,10 @@
 // Session memory of each tool's last-used sizes. Colour stays shared across tools.
 
-import type { Style, Tool } from './types';
+import type { ShapeKind, Style, Tool } from './types';
 
 export type ToolMemory = Partial<Record<Tool, Partial<Style>>>;
 
-const PER_TOOL = ['width', 'fontSize', 'fill', 'arrow'] as const satisfies readonly (keyof Style)[];
+const PER_TOOL = ['width', 'fontSize', 'fill', 'arrow', 'blurRadius', 'pixelSize', 'eraseFill'] as const satisfies readonly (keyof Style)[];
 
 function pick(s: Partial<Style>): Partial<Style> {
   const out: Partial<Style> = {};
@@ -12,6 +12,13 @@ function pick(s: Partial<Style>): Partial<Style> {
     if (s[k] !== undefined) (out as Record<string, unknown>)[k] = s[k];
   }
   return out;
+}
+
+/** The tool that draws shapes of `kind` (effects all belong to the effects tool). */
+export function toolFor(kind: ShapeKind | Tool): Tool {
+  if (kind === 'erase' || kind === 'erasetext') return 'blur';
+  if (kind === 'image') return 'select';
+  return kind;
 }
 
 export function remember(mem: ToolMemory, tool: Tool, patch: Partial<Style>): ToolMemory {

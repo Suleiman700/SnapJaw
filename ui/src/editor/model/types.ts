@@ -49,6 +49,14 @@ export const TOOLS: Tool[] = [
 ];
 
 export type BlurMode = 'blur' | 'pixelate';
+/** What the effects tool draws: a blur or pixelate area, an erased area (filled
+ *  with the colour around it), or erased text (each piece of text filled). */
+export type EffectMode = BlurMode | 'erase' | 'eraseText';
+
+/** A filled spot of erased text, in image pixels. */
+export interface Spot extends Box {
+  color: string;
+}
 
 export interface Style {
   color: string;
@@ -57,7 +65,13 @@ export interface Style {
   /** Text size in image pixels; also sizes step badges. */
   fontSize: number;
   fill: boolean;
-  blurMode: BlurMode;
+  effect: EffectMode;
+  /** Blur strength (image pixels) of new blur areas. */
+  blurRadius: number;
+  /** Pixel block size (image pixels) of new pixelate areas. */
+  pixelSize: number;
+  /** Fill of new erase areas; `null` = the colour around the area. */
+  eraseFill: string | null;
   arrow: ArrowHead;
 }
 
@@ -69,7 +83,13 @@ export type Shape =
   | { id: string; kind: 'text'; box: Box; text: string; color: string; fontSize: number }
   /** `tail`: optional pointer tip; the badge points at it with an arrow. */
   | { id: string; kind: 'step'; at: Point; color: string; radius: number; tail?: Point }
+  /** `block`: the strength in image pixels (blur radius or pixel size). */
   | { id: string; kind: 'blur'; box: Box; mode: BlurMode; block: number }
+  /** Filled with `color`, or with the colour around it in the capture (`null`). */
+  | { id: string; kind: 'erase'; box: Box; color: string | null }
+  /** The text found in `box` when it was drawn, each piece filled with the
+   *  colour around it (kept, so reopening needs no text recognition). */
+  | { id: string; kind: 'erasetext'; box: Box; spots: Spot[] }
   | { id: string; kind: 'spotlight'; box: Box }
   /** A capture added to this one ("Add capture"): `part` names its pixels (the
    *  history stores them next to the capture); `pw`×`ph` is its pixel size and
@@ -78,7 +98,7 @@ export type Shape =
 
 export type ShapeKind = Shape['kind'];
 
-export const SHAPE_KINDS: ShapeKind[] = ['arrow', 'line', 'rect', 'ellipse', 'pen', 'highlighter', 'text', 'step', 'blur', 'spotlight', 'image'];
+export const SHAPE_KINDS: ShapeKind[] = ['arrow', 'line', 'rect', 'ellipse', 'pen', 'highlighter', 'text', 'step', 'blur', 'erase', 'erasetext', 'spotlight', 'image'];
 
 export interface Doc {
   version: 1;

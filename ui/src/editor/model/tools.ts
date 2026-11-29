@@ -4,7 +4,7 @@ import type { Box, Doc, Handle, Point, Shape, Style, Tool } from './types';
 import { addShape, boxFromPoints, findShape, hasBox, isSegment, isStroke, nextId, replaceShape, resize, stepRadius, translate, withTail } from './shapes';
 import { setCrop } from './canvas';
 import { handleHit, hitTest } from './hittest';
-import { HIGHLIGHTER_FACTOR, blurBlock } from './style';
+import { HIGHLIGHTER_FACTOR } from './style';
 
 export type Gesture =
   | { kind: 'idle' }
@@ -83,7 +83,18 @@ function draft(doc: Doc, tool: Tool, style: Style, p: Point): Shape {
     case 'highlighter':
       return { id, kind: 'highlighter', points: [p], color: style.color, width: style.width * HIGHLIGHTER_FACTOR };
     case 'blur':
-      return { id, kind: 'blur', box, mode: style.blurMode, block: blurBlock(style.width) };
+      // The effects tool.
+      switch (style.effect) {
+        case 'erase':
+          return { id, kind: 'erase', box, color: style.eraseFill };
+        case 'eraseText':
+          return { id, kind: 'erasetext', box, spots: [] };
+        case 'blur':
+          return { id, kind: 'blur', box, mode: 'blur', block: style.blurRadius };
+        case 'pixelate':
+          return { id, kind: 'blur', box, mode: 'pixelate', block: style.pixelSize };
+      }
+      break;
     case 'spotlight':
       return { id, kind: 'spotlight', box };
     default:
@@ -140,6 +151,8 @@ function tooSmall(s: Shape): boolean {
 export function end(doc: Doc, g: Gesture): { doc: Doc; selected: string | null } | null {
   switch (g.kind) {
     case 'create':
+      // Erased text is added once its text has been found (`textEraseArea`).
+      if (g.shape.kind === 'erasetext') return null;
       return tooSmall(g.shape) ? null : { doc: addShape(doc, g.shape), selected: g.shape.id };
     case 'move':
     case 'resize':
@@ -165,9 +178,16 @@ export function preview(doc: Doc, g: Gesture): Doc {
   }
 }
 
-/** The area of a blur or spotlight being drawn, outlined while dragging: the
+/** The area of an effect or spotlight being drawn, outlined while dragging: the
  *  effect alone can be invisible (a blur over a flat area). */
 export function draftOutline(g: Gesture): Box | null {
   if (g.kind !== 'create') return null;
-  return g.shape.kind === 'blur' || g.shape.kind === 'spotlight' ? g.shape.box : null;
+  const k = g.shape.kind;
+  return k === 'blur' || k === 'erase' || k === 'erasetext' || k === 'spotlight' ? g.shape.box : null;
+}
+
+/** The area an "Erase text" drag ends with (`null`: another gesture, or a stray click). */
+export function textEraseArea(g: Gesture): Box | null {
+  if (g.kind !== 'create' || g.shape.kind !== 'erasetext' || tooSmall(g.shape)) return null;
+  return g.shape.box;
 }

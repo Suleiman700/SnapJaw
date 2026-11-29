@@ -1,5 +1,6 @@
 import { isArrowHead } from './arrow';
-import { HIGHLIGHTER_FACTOR } from './style';
+import { clamp, strengthRange } from './slider';
+import { DEFAULT_STRENGTH, HIGHLIGHTER_FACTOR } from './style';
 import { SHAPE_KINDS, type Box, type Doc, type Handle, type Point, type Shape, type Style } from './types';
 
 export type BoxShape = Extract<Shape, { box: Box }>;
@@ -94,8 +95,14 @@ export function translate(s: Shape, dx: number, dy: number): Shape {
   if (isSegment(s)) return { ...s, a: move(s.a), b: move(s.b) };
   if (isStroke(s)) return { ...s, points: s.points.map(move) };
   if (s.kind === 'step') return { ...s, at: move(s.at), ...(s.tail ? { tail: move(s.tail) } : {}) };
+  // Erased text is filled where its text was found: it does not move.
+  if (s.kind === 'erasetext') return s;
   return { ...s, box: { ...s.box, x: s.box.x + dx, y: s.box.y + dy } };
 }
+
+/** Shapes whose box can be resized freely by its handles. */
+const isArea = (s: Shape): s is Extract<Shape, { kind: 'rect' | 'ellipse' | 'blur' | 'erase' | 'spotlight' }> =>
+  s.kind === 'rect' || s.kind === 'ellipse' || s.kind === 'blur' || s.kind === 'erase' || s.kind === 'spotlight';
 
 const BOX_HANDLES: Handle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
 
@@ -115,7 +122,7 @@ export function handlePoints(s: Shape): { handle: Handle; at: Point }[] {
       { handle: 'b', at: s.b },
     ];
   }
-  if (s.kind === 'rect' || s.kind === 'ellipse' || s.kind === 'blur' || s.kind === 'spotlight' || s.kind === 'image') {
+  if (isArea(s) || s.kind === 'image') {
     return BOX_HANDLES.map((handle) => ({ handle, at: boxHandle(s.box, handle) }));
   }
   return [];
@@ -169,7 +176,7 @@ export function resize(s: Shape, h: Handle, p: Point, free = false): Shape {
   }
   if (s.kind === 'image') return resizeImage(s, h, p, free);
   if (s.kind === 'step') return h === 'b' ? withTail(s, p) : s;
-  if (s.kind !== 'rect' && s.kind !== 'ellipse' && s.kind !== 'blur' && s.kind !== 'spotlight') return s;
+  if (!isArea(s)) return s;
   let x1 = s.box.x;
   let y1 = s.box.y;
   let x2 = s.box.x + s.box.width;
@@ -243,6 +250,8 @@ function isShape(v: unknown): v is Shape {
       return isPoint(v.at) && isNum(v.radius);
     case 'text':
       return isBox(v.box) && typeof v.text === 'string' && isNum(v.fontSize);
+    case 'erasetext':
+      return isBox(v.box) && Array.isArray(v.spots);
     case 'image':
       return isBox(v.box) && isCount(v.part) && isCount(v.pw) && isCount(v.ph) && isNum(v.scale) && v.scale > 0;
     default:
@@ -250,8 +259,21 @@ function isShape(v: unknown): v is Shape {
   }
 }
 
-/** Drop an unknown arrow head (drawn as plain) and a broken step tail. */
+const isSpot = (v: unknown): boolean => isBox(v) && isHex((v as { color?: unknown }).color);
+
+/** A blur area's mode and strength; older documents had no limits on it. */
+function normalizeBlur(s: Extract<Shape, { kind: 'blur' }>): Shape {
+  const mode = s.mode === 'blur' ? 'blur' : 'pixelate';
+  const block = isNum(s.block) && s.block > 0 ? clamp(Math.round(s.block), strengthRange(mode)) : DEFAULT_STRENGTH;
+  return { ...s, mode, block };
+}
+
+/** Drop an unknown arrow head (drawn as plain), a broken step tail, broken
+ *  erase colours and text spots; limit blur strengths. */
 function normalize(s: Shape): Shape {
+  if (s.kind === 'blur') return normalizeBlur(s);
+  if (s.kind === 'erase') return { ...s, color: isHex(s.color) ? s.color : null };
+  if (s.kind === 'erasetext') return { ...s, spots: s.spots.filter(isSpot) };
   if (s.kind === 'step' && s.tail !== undefined && !isPoint(s.tail)) {
     const { tail: _drop, ...rest } = s;
     return rest;
@@ -308,8 +330,14 @@ export function applyStyle(s: Shape, patch: Partial<Style>): Shape {
         color: patch.color ?? s.color,
         radius: patch.fontSize === undefined ? s.radius : stepRadius(patch.fontSize),
       };
-    case 'blur':
-      return { ...s, mode: patch.blurMode ?? s.mode };
+    case 'blur': {
+      const mode = patch.effect === 'blur' || patch.effect === 'pixelate' ? patch.effect : s.mode;
+      const strength = mode === 'blur' ? patch.blurRadius : patch.pixelSize;
+      return { ...s, mode, block: clamp(Math.round(strength ?? s.block), strengthRange(mode)) };
+    }
+    case 'erase':
+      return patch.eraseFill === undefined ? s : { ...s, color: patch.eraseFill };
+    case 'erasetext':
     case 'spotlight':
     case 'image':
       return s;
@@ -334,7 +362,11 @@ export function styleFrom(s: Shape, style: Style): Style {
     case 'step':
       return { ...style, color: s.color, fontSize: Math.round(s.radius / 0.75) };
     case 'blur':
-      return { ...style, blurMode: s.mode };
+      return { ...style, effect: s.mode, ...(s.mode === 'blur' ? { blurRadius: s.block } : { pixelSize: s.block }) };
+    case 'erase':
+      return { ...style, effect: 'erase', eraseFill: s.color };
+    case 'erasetext':
+      return { ...style, effect: 'eraseText' };
     case 'spotlight':
     case 'image':
       return style;

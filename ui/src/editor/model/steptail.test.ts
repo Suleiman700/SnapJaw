@@ -5,7 +5,7 @@ import { hitShape } from './hittest';
 import { addShape, bounds, emptyDoc, handlePoints, parseDoc, resize, serialize, stepTail, translate } from './shapes';
 import { begin, drag, end, preview } from './tools';
 
-const style: Style = { color: '#e5484d', width: 4, fontSize: 20, fill: false, blurMode: 'pixelate', arrow: 'fat' };
+const style: Style = { color: '#e5484d', width: 4, fontSize: 20, fill: false, effect: 'pixelate', blurRadius: 8, pixelSize: 8, eraseFill: null, arrow: 'fat' };
 type Step = Extract<Shape, { kind: 'step' }>;
 const badge: Step = { id: 's1', kind: 'step', at: { x: 50, y: 50 }, color: '#f00', radius: 10 };
 const tailed: Step = { ...badge, tail: { x: 120, y: 50 } };
