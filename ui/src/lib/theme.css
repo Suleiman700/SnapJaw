@@ -25,6 +25,9 @@
   --checker-b: #e4e6ea;
   --sheet-shadow: rgb(16 24 40 / 0.22);
   --image-edge: rgb(95 102 112 / 0.55);
+  --swatch-ring: rgb(0 0 0 / 0.16);
+  --tip-bg: #1b1f24;
+  --tip-text: #f3f4f6;
   color-scheme: light;
 }
 
@@ -49,6 +52,9 @@
   --checker-b: #2f3339;
   --sheet-shadow: rgb(0 0 0 / 0.6);
   --image-edge: rgb(200 205 212 / 0.45);
+  --swatch-ring: rgb(255 255 255 / 0.28);
+  --tip-bg: #eceef1;
+  --tip-text: #17191c;
   color-scheme: dark;
 }
 
@@ -74,6 +80,9 @@
     --checker-b: #2f3339;
     --sheet-shadow: rgb(0 0 0 / 0.6);
     --image-edge: rgb(200 205 212 / 0.45);
+    --swatch-ring: rgb(255 255 255 / 0.28);
+  --tip-bg: #eceef1;
+    --tip-text: #17191c;
     color-scheme: dark;
   }
 }
@@ -256,4 +265,43 @@ input[type='range'] {
 
 .badge.ok {
   color: var(--ok);
+}
+
+/* Size sliders: a thin track and a crisp thumb in both themes. */
+input[type='range'].slider {
+  appearance: none;
+  -webkit-appearance: none;
+  block-size: 18px;
+  background: transparent;
+}
+
+input[type='range'].slider::-webkit-slider-runnable-track {
+  block-size: 4px;
+  border-radius: 999px;
+  background: var(--surface-3);
+}
+
+input[type='range'].slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  inline-size: 14px;
+  block-size: 14px;
+  margin-block-start: -5px;
+  border: 2px solid var(--accent);
+  border-radius: 50%;
+  background: var(--surface);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.25);
+}
+
+input[type='range'].slider::-moz-range-track {
+  block-size: 4px;
+  border-radius: 999px;
+  background: var(--surface-3);
+}
+
+input[type='range'].slider::-moz-range-thumb {
+  inline-size: 10px;
+  block-size: 10px;
+  border: 2px solid var(--accent);
+  border-radius: 50%;
+  background: var(--surface);
 }

@@ -1,9 +1,12 @@
 <script lang="ts">
   import { t } from '../lib/i18n';
+  import type { IconName } from '../lib/icons';
+  import { ARROW_HEADS, type ArrowHead } from './model/arrow';
   import { FONT_RANGE, WIDTH_RANGE } from './model/slider';
   import { PALETTE } from './model/style';
-  import SizeSlider from './SizeSlider.svelte';
   import type { BlurMode, Shape, Style, Tool } from './model/types';
+  import IconButton from './IconButton.svelte';
+  import SizeSlider from './SizeSlider.svelte';
 
   let {
     tool,
@@ -29,123 +32,261 @@
   const SIZE = ['text', 'step'];
   const FILL = ['rect', 'ellipse'];
 
+  const HEAD_ICON: Record<ArrowHead, IconName> = { plain: 'headPlain', fat: 'headFat', double: 'headDouble', none: 'headNone' };
+  const HEAD_LABEL = {
+    plain: 'editor.style.head.plain',
+    fat: 'editor.style.head.fat',
+    double: 'editor.style.head.double',
+    none: 'editor.style.head.none',
+  } as const;
+
   // The selected shape's controls win over the tool's.
   const kind = $derived<string>(selected?.kind ?? tool);
+  const custom = $derived(!PALETTE.includes(style.color.toLowerCase()));
+  // A filled shape has no stroke to size.
+  const showWidth = $derived(WIDTH.includes(kind) && !(FILL.includes(kind) && style.fill));
 </script>
 
-<div class="stylebar">
+<div class="tray" role="group" aria-label={t('editor.style.title')}>
   {#if COLOR.includes(kind)}
-    <div class="group" role="radiogroup" aria-label={t('editor.style.color')}>
+    <div class="section swatches" role="radiogroup" aria-label={t('editor.style.color')}>
       {#each PALETTE as c (c)}
         <button
           class="swatch"
+          type="button"
           role="radio"
-          aria-checked={style.color === c}
+          aria-checked={style.color.toLowerCase() === c}
           aria-label={c}
           title={c}
-          style="background: {c}"
+          style:--c={c}
           onclick={() => onStyle({ color: c })}
         ></button>
       {/each}
-      <input type="color" value={style.color} aria-label={t('editor.style.customColor')} oninput={(e) => onStyle({ color: e.currentTarget.value })} />
+      <label class="swatch custom" class:on={custom} title={t('editor.style.customColor')} style:--c={custom ? style.color : undefined}>
+        <input type="color" value={style.color} aria-label={t('editor.style.customColor')} onchange={(e) => onStyle({ color: e.currentTarget.value })} />
+      </label>
     </div>
   {/if}
-  {#if WIDTH.includes(kind)}
-    <SizeSlider
-      label={t('editor.style.width')}
-      value={style.width}
-      range={WIDTH_RANGE}
-      preview="stroke"
-      color={style.color}
-      {density}
-      onlive={(width) => onStyle({ width }, true)}
-      oncommit={(width) => onStyle({ width })}
-    />
+
+  {#if kind === 'arrow'}
+    <div class="section" role="radiogroup" aria-label={t('editor.style.head')}>
+      {#each ARROW_HEADS as h (h)}
+        <IconButton icon={HEAD_ICON[h]} label={t(HEAD_LABEL[h])} role="radio" pressed={style.arrow === h} onclick={() => onStyle({ arrow: h })} />
+      {/each}
+    </div>
   {/if}
-  {#if SIZE.includes(kind)}
-    <SizeSlider
-      label={t('editor.style.fontSize')}
-      value={style.fontSize}
-      range={FONT_RANGE}
-      preview="text"
-      color={style.color}
-      {density}
-      onlive={(fontSize) => onStyle({ fontSize }, true)}
-      oncommit={(fontSize) => onStyle({ fontSize })}
-    />
-  {/if}
+
   {#if FILL.includes(kind)}
-    <label class="group">
-      <input type="checkbox" checked={style.fill} onchange={(e) => onStyle({ fill: e.currentTarget.checked })} />
-      {t('editor.style.fill')}
-    </label>
+    <div class="section" role="radiogroup" aria-label={t('editor.style.fill')}>
+      <IconButton icon="fillNone" label={t('editor.style.outline')} role="radio" pressed={!style.fill} onclick={() => onStyle({ fill: false })} />
+      <IconButton icon="fillSolid" label={t('editor.style.filled')} role="radio" pressed={style.fill} onclick={() => onStyle({ fill: true })} />
+    </div>
   {/if}
+
+  {#if showWidth}
+    <div class="section">
+      <SizeSlider
+        label={t('editor.style.width')}
+        value={style.width}
+        range={WIDTH_RANGE}
+        preview="stroke"
+        color={style.color}
+        {density}
+        onlive={(width) => onStyle({ width }, true)}
+        oncommit={(width) => onStyle({ width })}
+      />
+    </div>
+  {/if}
+
+  {#if SIZE.includes(kind)}
+    <div class="section">
+      <SizeSlider
+        label={t('editor.style.fontSize')}
+        value={style.fontSize}
+        range={FONT_RANGE}
+        preview="text"
+        color={style.color}
+        {density}
+        onlive={(fontSize) => onStyle({ fontSize }, true)}
+        oncommit={(fontSize) => onStyle({ fontSize })}
+      />
+    </div>
+  {/if}
+
   {#if kind === 'blur'}
-    <label class="group">
-      {t('editor.style.effect')}
-      <select value={style.blurMode} onchange={(e) => onStyle({ blurMode: e.currentTarget.value as BlurMode })}>
-        <option value="pixelate">{t('editor.style.pixelate')}</option>
-        <option value="blur">{t('editor.style.blur')}</option>
-      </select>
-    </label>
+    <div class="section seg" role="radiogroup" aria-label={t('editor.style.effect')}>
+      {#each [['pixelate', 'editor.style.pixelate'], ['blur', 'editor.style.blur']] as const as [mode, label] (mode)}
+        <button type="button" role="radio" aria-checked={style.blurMode === mode} onclick={() => onStyle({ blurMode: mode as BlurMode })}>
+          {t(label)}
+        </button>
+      {/each}
+    </div>
   {/if}
+
   {#if kind === 'crop'}
-    <span class="muted">{t('editor.style.cropHint')}</span>
-    <button disabled={!hasCrop} onclick={onResetCrop}>{t('editor.style.resetCrop')}</button>
+    <div class="section">
+      <span class="hint">{t('editor.style.cropHint')}</span>
+      <button class="text-btn" type="button" disabled={!hasCrop} onclick={onResetCrop}>{t('editor.style.resetCrop')}</button>
+    </div>
   {/if}
   {#if kind === 'picker'}
-    <span class="swatch current" style="background: {style.color}" aria-hidden="true"></span>
-    <span class="muted">{t('editor.style.pickerHint')}</span>
+    <div class="section">
+      <span class="swatch current" style:--c={style.color} aria-hidden="true"></span>
+      <span class="mono">{style.color}</span>
+      <span class="hint">{t('editor.style.pickerHint')}</span>
+    </div>
+  {/if}
+  {#if kind === 'spotlight'}
+    <div class="section"><span class="hint">{t('editor.style.spotlightHint')}</span></div>
   {/if}
   {#if kind === 'select'}
-    <span class="muted">{t('editor.style.selectHint')}</span>
+    <div class="section"><span class="hint">{t('editor.style.selectHint')}</span></div>
   {/if}
 </div>
 
 <style>
-  .stylebar {
-    grid-column: 1 / -1;
+  /* The tray hangs from the toolbar's lower edge: SnapJaw's lower jaw. */
+  .tray {
     display: flex;
-    flex-wrap: wrap;
     align-items: center;
-    gap: 16px;
-    min-block-size: 40px;
+    min-block-size: 44px;
     padding-block: 4px;
-    padding-inline: 12px;
+    padding-inline: 6px;
+    border: 1px solid var(--border);
+    border-block-start: none;
+    border-end-start-radius: 14px;
+    border-end-end-radius: 14px;
     background: var(--surface);
-    border-block-end: 1px solid var(--border);
+    box-shadow: 0 8px 20px -10px rgb(0 0 0 / 0.35);
+    animation: drop 140ms ease-out;
   }
 
-  .group {
+  @keyframes drop {
+    from {
+      opacity: 0;
+      translate: 0 -6px;
+    }
+  }
+
+  .section {
     display: flex;
     align-items: center;
+    gap: 4px;
+    padding-inline: 8px;
+  }
+
+  .section + .section {
+    border-inline-start: 1px solid var(--border);
+  }
+
+  .swatches {
     gap: 6px;
   }
 
   .swatch {
+    position: relative;
+    display: inline-block;
     inline-size: 20px;
     min-inline-size: 20px;
     block-size: 20px;
     min-block-size: 20px;
     padding: 0;
-    border: 1px solid var(--border);
+    border: none;
     border-radius: 50%;
+    background: var(--c);
+    box-shadow: inset 0 0 0 1px var(--swatch-ring);
+    transition: transform 100ms ease;
   }
 
-  .swatch[aria-checked='true'] {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
+  .swatch:hover {
+    transform: scale(1.12);
+  }
+
+  .swatch[aria-checked='true'],
+  .custom.on {
+    box-shadow:
+      inset 0 0 0 1px var(--swatch-ring),
+      0 0 0 2px var(--surface),
+      0 0 0 4px var(--accent);
+  }
+
+  .custom {
+    overflow: hidden;
+    background: conic-gradient(from 200deg, #e5484d, #ffc53d, #46a758, #0090ff, #8e4ec6, #e5484d);
+  }
+
+  .custom.on {
+    background: var(--c);
+  }
+
+  .custom input {
+    position: absolute;
+    inset: 0;
+    inline-size: 100%;
+    block-size: 100%;
+    padding: 0;
+    border: none;
+    opacity: 0;
   }
 
   .current {
-    display: inline-block;
+    inline-size: 16px;
+    min-inline-size: 16px;
+    block-size: 16px;
+    min-block-size: 16px;
   }
 
-  input[type='color'] {
-    inline-size: 28px;
-    block-size: 24px;
-    padding: 0;
-    border: none;
-    background: none;
+  .seg {
+    gap: 0;
+  }
+
+  .seg button {
+    min-block-size: 28px;
+    padding-inline: 12px;
+    border: 1px solid var(--border);
+    border-radius: 0;
+    background: transparent;
+  }
+
+  .seg button:first-child {
+    border-start-start-radius: 8px;
+    border-end-start-radius: 8px;
+  }
+
+  .seg button:last-child {
+    border-inline-start: none;
+    border-start-end-radius: 8px;
+    border-end-end-radius: 8px;
+  }
+
+  .seg button[aria-checked='true'] {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--accent-text);
+  }
+
+  .hint {
+    padding-inline: 4px;
+    color: var(--text-muted);
+  }
+
+  .mono {
+    font-family: var(--mono);
+    font-size: 12px;
+  }
+
+  .text-btn {
+    min-block-size: 28px;
+    border-radius: 8px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .tray {
+      animation: none;
+    }
+
+    .swatch {
+      transition: none;
+    }
   }
 </style>

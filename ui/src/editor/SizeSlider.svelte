@@ -39,6 +39,7 @@
 <label class="size">
   <span class="label">{label}</span>
   <input
+    class="slider"
     type="range"
     min="0"
     max={SLIDER_STEPS}
@@ -70,21 +71,24 @@
     color: var(--text-muted);
   }
 
-  input[type='range'] {
-    inline-size: 120px;
+  .slider {
+    inline-size: 116px;
   }
 
   .preview {
     display: grid;
     place-items: center;
-    inline-size: 32px;
-    block-size: 26px;
+    inline-size: 30px;
+    block-size: 28px;
+    border-radius: 6px;
+    background: var(--surface-2);
     overflow: hidden;
   }
 
   .stroke {
     display: block;
-    inline-size: 26px;
+    inline-size: 20px;
+    min-block-size: 1px;
     border-radius: 999px;
   }
 
@@ -94,13 +98,14 @@
   }
 
   .value {
-    min-inline-size: 42px;
+    min-inline-size: 40px;
+    font-family: var(--mono);
+    font-size: 12px;
     font-variant-numeric: tabular-nums;
   }
 
   .value small {
     margin-inline-start: 1px;
     color: var(--text-muted);
-    font-size: 0.85em;
   }
 </style>

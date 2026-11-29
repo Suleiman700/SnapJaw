@@ -11,7 +11,7 @@ import { toScreen, type View } from './model/viewport';
 
 export const SPOTLIGHT_DIM = 'rgba(0, 0, 0, 0.55)';
 export const CROP_SHADE = 'rgba(0, 0, 0, 0.6)';
-export const SELECTION = '#0a84ff';
+export const SELECTION = '#1f7aff';
 
 type BlurShape = Extract<Shape, { kind: 'blur' }>;
 
@@ -211,22 +211,38 @@ export function drawCropShade(ctx: CanvasRenderingContext2D, doc: Doc, crop: Box
   ctx.restore();
 }
 
-/** Dashed bounds and square handles, in CSS pixels (identity × dpr transform). */
+/** Selection frame and handles in CSS pixels (identity × dpr transform),
+ *  snapped to the pixel grid so they stay crisp at any zoom. */
 export function drawSelection(ctx: CanvasRenderingContext2D, s: Shape, view: View): void {
   const b = bounds(s);
   const tl = toScreen(view, b.x, b.y);
   const br = toScreen(view, b.x + b.width, b.y + b.height);
+  const snap = (v: number) => Math.round(v) + 0.5;
+  const handles = handlePoints(s);
+  const segment = s.kind === 'arrow' || s.kind === 'line';
   ctx.save();
   ctx.strokeStyle = SELECTION;
   ctx.lineWidth = 1;
-  ctx.setLineDash([4, 3]);
-  ctx.strokeRect(tl.x - 0.5, tl.y - 0.5, br.x - tl.x + 1, br.y - tl.y + 1);
-  ctx.setLineDash([]);
-  for (const { at } of handlePoints(s)) {
+  if (!segment) {
+    // Segments show only their end handles; a frame would hide the line.
+    ctx.setLineDash(handles.length ? [] : [4, 3]);
+    ctx.strokeRect(snap(tl.x - 1), snap(tl.y - 1), Math.round(br.x - tl.x + 2), Math.round(br.y - tl.y + 2));
+    ctx.setLineDash([]);
+  }
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.25)';
+  ctx.shadowBlur = 3;
+  ctx.shadowOffsetY = 1;
+  for (const { at } of handles) {
     const p = toScreen(view, at.x, at.y);
+    ctx.beginPath();
+    if (segment) ctx.arc(Math.round(p.x), Math.round(p.y), 5, 0, Math.PI * 2);
+    else ctx.rect(snap(p.x - 4.5), snap(p.y - 4.5), 8, 8);
     ctx.fillStyle = '#ffffff';
-    ctx.fillRect(p.x - 4, p.y - 4, 8, 8);
-    ctx.strokeRect(p.x - 4, p.y - 4, 8, 8);
+    ctx.fill();
+    ctx.shadowColor = 'transparent';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.25)';
   }
   ctx.restore();
 }

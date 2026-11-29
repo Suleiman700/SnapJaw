@@ -62,6 +62,7 @@
       <label class="row">
         <span class="label">{t('editor.canvas.padding')}</span>
         <input
+          class="slider"
           type="range"
           min="0"
           max={MAX_PADDING}

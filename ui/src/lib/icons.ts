@@ -1,18 +1,18 @@
 // SnapJaw's own 24×24 stroke icons (path data).
 export const ICONS = {
-  select: 'M6 3l12 8-5.5 1.3L10 18z',
-  arrow: 'M5 19L19 5M19 5h-8M19 5v8',
+  select: 'M6 3.5l12.5 7.6-5.4 1.4-2.6 5.2z',
+  arrow: 'M5 19L18 6M10.5 6H18v7.5',
   line: 'M5 19L19 5',
-  rect: 'M4 6h16v12H4z',
+  rect: 'M6.5 6h11A1.5 1.5 0 0 1 19 7.5v9a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 16.5v-9A1.5 1.5 0 0 1 6.5 6z',
   ellipse: 'M12 6c4.4 0 8 2.7 8 6s-3.6 6-8 6-8-2.7-8-6 3.6-6 8-6z',
-  pen: 'M4 20l4-1L19 8l-3-3L5 16zM14 7l3 3',
-  highlighter: 'M8 15l8-11 4 3-8 11zM8 15l-3 5h6l1-2M4 21h16',
-  text: 'M5 5h14M12 5v14M9 19h6',
-  step: 'M12 4a8 8 0 1 0 0 16a8 8 0 1 0 0-16zM11 9l2-1v8',
-  blur: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
-  spotlight: 'M3 3h18v18H3zM12 8a4 4 0 1 0 0 8a4 4 0 1 0 0-8z',
-  crop: 'M6 2v16h16M2 6h16v16',
-  picker: 'M14 4l6 6-2 2-6-6zM12 6l-8 8v4h4l8-8',
+  pen: 'M4.5 19.5l1-4.2L16.2 4.6a2 2 0 0 1 2.9 2.9L8.4 18.2zM14.3 6.5l3 3',
+  highlighter: 'M9 15l-3-3 8.5-8.5 3 3zM6 12l-2 5.5 2.5 2.5L12 18M14 20h6',
+  text: 'M5.5 7V4.5h13V7M12 4.5v15M9 19.5h6',
+  step: 'M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17zM10.2 9.4L12.6 8v8',
+  blur: 'M4 4h16v16H4z',
+  spotlight: 'M3.5 5h17v14h-17zM12 8.5a3.5 3.5 0 1 0 0 7a3.5 3.5 0 1 0 0-7z',
+  crop: 'M7 3v14h14M3 7h14v14',
+  picker: 'M14.8 4.2l5 5-2.6 2.6-5-5zM13.2 8.8L5 17v3h3l8.2-8.2',
   undo: 'M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3',
   redo: 'M15 14l5-5-5-5M20 9H10a6 6 0 0 0 0 12h3',
   copy: 'M8 8h12v12H8zM4 16V4h12',
@@ -31,6 +31,24 @@ export const ICONS = {
   search: 'M11 5a6 6 0 1 0 0 12a6 6 0 1 0 0-12zM20 20l-4.5-4.5',
   history: 'M4 12a8 8 0 1 0 2.3-5.7M4 4v4h4M12 8v4l3 2',
   settings: 'M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6zM12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1',
+  headPlain: 'M4 20L16.5 7.5',
+  headFat: '',
+  headDouble: 'M7.5 16.5l9-9',
+  headNone: 'M4 20L20 4',
+  fillNone: 'M5 6h14v12H5z',
+  fillSolid: 'M5 6h14v12H5z',
+  minus: 'M6 12h12',
+  plus: 'M6 12h12M12 6v12',
+  canvas: 'M7 3v3M17 3v3M7 18v3M17 18v3M3 7h3M18 7h3M3 17h3M18 17h3M7 7h10v10H7z',
 } as const;
+
+/** Solid parts drawn on top of the stroked path. */
+export const ICON_FILLS: Partial<Record<keyof typeof ICONS, string>> = {
+  blur: 'M4 4h4v4H4zM12 4h4v4h-4zM8 8h4v4H8zM16 8h4v4h-4zM4 12h4v4H4zM12 12h4v4h-4zM8 16h4v4H8zM16 16h4v4h-4z',
+  headPlain: 'M20 4l-1.8 8.2-6.4-6.4z',
+  headFat: 'M4.2 19.8l-.4-1.6 9.4-9.4-1.6-1.6L20 4l-3.2 8.4-1.6-1.6-9.4 9.4z',
+  headDouble: 'M20 4l-1.6 7.2-5.6-5.6zM4 20l1.6-7.2 5.6 5.6z',
+  fillSolid: 'M5 6h14v12H5z',
+};
 
 export type IconName = keyof typeof ICONS;

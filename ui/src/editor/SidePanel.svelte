@@ -64,11 +64,12 @@
   .panel {
     display: flex;
     flex-direction: column;
-    gap: 20px;
-    padding: 12px;
+    gap: 0;
+    min-block-size: 0;
     overflow: auto;
     background: var(--surface);
     border-inline-start: 1px solid var(--border);
+    transition: background-color 160ms ease;
   }
 
   section {
@@ -76,9 +77,37 @@
     flex-direction: column;
     align-items: flex-start;
     gap: 8px;
+    padding: 16px;
+  }
+
+  section + section {
+    border-block-start: 1px solid var(--border);
+  }
+
+  h3 {
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+  }
+
+  p {
+    font-size: 12px;
   }
 
   textarea {
     inline-size: 100%;
+    border-radius: 8px;
+    background: var(--bg);
+    line-height: 1.5;
+  }
+
+  button {
+    border-radius: 8px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .panel {
+      transition: none;
+    }
   }
 </style>

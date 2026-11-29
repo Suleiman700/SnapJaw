@@ -31,6 +31,7 @@
   import { centerBox, fitBox, panBy, toImage, toScreen, zoomAt, type View } from './model/viewport';
   import { checkerPattern, drawAnnotations, drawCropShade, drawSelection, drawSheet, intersect } from './render';
   import CanvasControl from './CanvasControl.svelte';
+  import IconButton from './IconButton.svelte';
   import SidePanel from './SidePanel.svelte';
   import StyleBar from './StyleBar.svelte';
   import Toolbar from './Toolbar.svelte';
@@ -209,7 +210,8 @@
   }
 
   function fitView() {
-    if (init) view = fitBox(canvasBox(doc), viewW, viewH, 1 / density);
+    // Leave room for the style tray hanging over the top of the stage.
+    if (init) view = fitBox(canvasBox(doc), viewW, viewH, 1 / density, { top: 64, side: 32 });
   }
 
   function local(e: MouseEvent): Point {
@@ -625,21 +627,25 @@
     canUndo={canUndo(hist)}
     canRedo={canRedo(hist)}
     {panelOpen}
+    {isMac}
     onTool={setTool}
     onUndo={() => run({ kind: 'undo' })}
     onRedo={() => run({ kind: 'redo' })}
     onAction={(a) => void act(a)}
     onTogglePanel={() => (panelOpen = !panelOpen)}
   />
-  <StyleBar
-    {tool}
-    {style}
-    selected={selectedShape}
-    hasCrop={doc.crop !== null}
-    {density}
-    onStyle={setStyle}
-    onResetCrop={() => apply(setCrop(doc, null))}
-  />
+  <div class="work">
+  <div class="jaw">
+    <StyleBar
+      {tool}
+      {style}
+      selected={selectedShape}
+      hasCrop={doc.crop !== null}
+      {density}
+      onStyle={setStyle}
+      onResetCrop={() => apply(setCrop(doc, null))}
+    />
+  </div>
   <div class="stage" dir="ltr" bind:clientWidth={viewW} bind:clientHeight={viewH}>
     <canvas
       bind:this={canvas}
@@ -672,6 +678,7 @@
       <p class="state muted">{t('common.loading')}</p>
     {/if}
   </div>
+  </div>
   {#if panelOpen}
     <SidePanel
       {notes}
@@ -684,7 +691,7 @@
   {/if}
   <footer class="status">
     {#if init}
-      <span>{t('editor.status.size', { width: (doc.crop ?? sheet).width, height: (doc.crop ?? sheet).height })}</span>
+      {@const out = doc.crop ?? sheet}
       <CanvasControl
         open={canvasOpen}
         background={doc.background}
@@ -693,9 +700,22 @@
         onBackground={(bg) => change(setBackground(doc, bg))}
         onPadding={(p, isLive) => change(setPadding(doc, p), isLive)}
       />
-      <span>{t('editor.status.zoom', { zoom: Math.round(view.zoom * density * 100) })}</span>
+      <span class="readout" title={t('editor.status.outputTitle')}>{t('editor.status.size', { width: out.width, height: out.height })}</span>
+      {#if out.width !== init.width || out.height !== init.height}
+        <span class="readout muted">{t('editor.status.image', { width: init.width, height: init.height })}</span>
+      {/if}
     {/if}
-    <span class="message" role="status">{message}</span>
+    <span class="message" class:muted={!message} role="status">{message || t('editor.status.escHint')}</span>
+    {#if init}
+      <div class="zoom">
+        <IconButton icon="minus" label={t('editor.zoomOut')} keys={isMac ? '⌘−' : 'Ctrl+−'} tip="above" onclick={() => run({ kind: 'zoomOut' })} />
+        <button class="pct" type="button" title={t('editor.zoomActual')} onclick={() => run({ kind: 'zoomActual' })}>
+          {t('editor.status.zoom', { zoom: Math.round(view.zoom * density * 100) })}
+        </button>
+        <IconButton icon="plus" label={t('editor.zoomIn')} keys={isMac ? '⌘+' : 'Ctrl++'} tip="above" onclick={() => run({ kind: 'zoomIn' })} />
+        <IconButton icon="fit" label={t('editor.zoomFit')} keys={isMac ? '⌘0' : 'Ctrl+0'} tip="above" align="end" onclick={() => run({ kind: 'zoomFit' })} />
+      </div>
+    {/if}
   </footer>
 </div>
 
@@ -713,8 +733,30 @@
   .editor {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto auto minmax(0, 1fr) auto;
+    grid-template-rows: auto minmax(0, 1fr) auto;
     block-size: 100%;
+    background: var(--canvas);
+  }
+
+  .work {
+    position: relative;
+    min-block-size: 0;
+    display: grid;
+  }
+
+  /* The style tray hangs from the toolbar, centred over the stage. */
+  .jaw {
+    position: absolute;
+    inset-block-start: -1px;
+    inset-inline: 0;
+    z-index: 11;
+    display: flex;
+    justify-content: center;
+    pointer-events: none;
+  }
+
+  .jaw > :global(*) {
+    pointer-events: auto;
   }
 
   .editor.panel-open {
@@ -725,6 +767,7 @@
     position: relative;
     overflow: hidden;
     background: var(--canvas);
+    transition: background-color 160ms ease;
   }
 
   .canvas {
@@ -780,16 +823,62 @@
     grid-column: 1 / -1;
     display: flex;
     align-items: center;
-    gap: 16px;
-    padding-block: 4px;
-    padding-inline: 12px;
+    gap: 12px;
+    min-block-size: 32px;
+    padding-block: 2px;
+    padding-inline: 8px;
     border-block-start: 1px solid var(--border);
     background: var(--surface);
-    color: var(--text-muted);
+    color: var(--text);
     font-size: 12px;
+    transition: background-color 160ms ease;
+  }
+
+  .readout {
+    font-family: var(--mono);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
 
   .message {
-    margin-inline-start: auto;
+    flex: 1;
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: center;
+  }
+
+  .zoom {
+    display: flex;
+    align-items: center;
+    gap: 0;
+  }
+
+  .zoom :global(.ib) {
+    inline-size: 26px;
+    min-inline-size: 26px;
+    block-size: 26px;
+    min-block-size: 26px;
+  }
+
+  .pct {
+    min-inline-size: 56px;
+    min-block-size: 26px;
+    padding-inline: 6px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    font-family: var(--mono);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .stage,
+    .status {
+      transition: none;
+    }
   }
 </style>

@@ -2,7 +2,9 @@
   import Icon from '../lib/Icon.svelte';
   import { t, type StringKey } from '../lib/i18n';
   import type { EditorAction } from './api';
-  import { TOOLS, type Tool } from './model/types';
+  import { TOOL_KEYS } from './model/keymap';
+  import type { Tool } from './model/types';
+  import IconButton from './IconButton.svelte';
 
   let {
     tool,
@@ -10,6 +12,7 @@
     canUndo,
     canRedo,
     panelOpen,
+    isMac,
     onTool,
     onUndo,
     onRedo,
@@ -21,6 +24,7 @@
     canUndo: boolean;
     canRedo: boolean;
     panelOpen: boolean;
+    isMac: boolean;
     onTool: (tool: Tool) => void;
     onUndo: () => void;
     onRedo: () => void;
@@ -28,71 +32,107 @@
     onTogglePanel: () => void;
   } = $props();
 
+  // Tool families: pointer, shapes, freehand and labels, effects, frame and colour.
+  const GROUPS: Tool[][] = [['select'], ['arrow', 'line', 'rect', 'ellipse'], ['pen', 'highlighter', 'text', 'step'], ['blur', 'spotlight'], ['crop', 'picker']];
+
+  const keyOf = Object.fromEntries(Object.entries(TOOL_KEYS).map(([code, x]) => [x, code.replace(/^Key/, '')])) as Record<Tool, string>;
+  const mod = (k: string) => (isMac ? `⌘${k}` : `Ctrl+${k}`);
+  const shiftMod = (k: string) => (isMac ? `⇧⌘${k}` : `Ctrl+Shift+${k}`);
   const toolLabel = (x: Tool) => t(`editor.tool.${x}` as StringKey);
 </script>
 
 <header class="toolbar">
-  <div class="group" role="toolbar" aria-label={t('editor.tools')}>
-    {#each TOOLS as x (x)}
-      <button class="icon ghost" aria-pressed={tool === x} title={toolLabel(x)} aria-label={toolLabel(x)} onclick={() => onTool(x)}>
-        <Icon name={x} />
-      </button>
+  <div class="tools" role="toolbar" aria-label={t('editor.tools')}>
+    {#each GROUPS as group, g (g)}
+      {#if g > 0}<span class="rule" aria-hidden="true"></span>{/if}
+      {#each group as x (x)}
+        <IconButton icon={x} label={toolLabel(x)} keys={keyOf[x]} pressed={tool === x} align={g === 0 ? 'start' : 'center'} onclick={() => onTool(x)} />
+      {/each}
     {/each}
+    <span class="rule" aria-hidden="true"></span>
+    <IconButton icon="undo" label={t('editor.undo')} keys={mod('Z')} disabled={!canUndo} onclick={onUndo} />
+    <IconButton icon="redo" label={t('editor.redo')} keys={isMac ? shiftMod('Z') : mod('Y')} disabled={!canRedo} onclick={onRedo} />
   </div>
-  <div class="group">
-    <button class="icon ghost" title={t('editor.undo')} aria-label={t('editor.undo')} disabled={!canUndo} onclick={onUndo}>
-      <Icon name="undo" />
+
+  <div class="actions">
+    <IconButton icon="pin" label={t('editor.pin')} disabled={busy} onclick={() => onAction('pin')} />
+    <IconButton icon="folder" label={t('editor.reveal')} disabled={busy} onclick={() => onAction('reveal')} />
+    <IconButton icon="trash" label={t('editor.delete')} disabled={busy} onclick={() => onAction('delete')} />
+    <span class="rule" aria-hidden="true"></span>
+    <IconButton icon="saveAs" label={t('editor.saveAs')} keys={shiftMod('S')} disabled={busy} onclick={() => onAction('saveAs')} />
+    <IconButton icon="save" label={t('editor.save')} keys={mod('S')} disabled={busy} onclick={() => onAction('save')} />
+    <button class="copy" type="button" disabled={busy} aria-keyshortcuts={mod('C')} onclick={() => onAction('copy')}>
+      <Icon name="copy" size={16} />
+      <span>{t('editor.copy')}</span>
+      <kbd>{mod('C')}</kbd>
     </button>
-    <button class="icon ghost" title={t('editor.redo')} aria-label={t('editor.redo')} disabled={!canRedo} onclick={onRedo}>
-      <Icon name="redo" />
-    </button>
-  </div>
-  <div class="group actions">
-    <button class="primary" disabled={busy} onclick={() => onAction('copy')}>
-      <Icon name="copy" size={16} />{t('editor.copy')}
-    </button>
-    <button disabled={busy} onclick={() => onAction('save')}>
-      <Icon name="save" size={16} />{t('editor.save')}
-    </button>
-    <button class="icon" title={t('editor.saveAs')} aria-label={t('editor.saveAs')} disabled={busy} onclick={() => onAction('saveAs')}>
-      <Icon name="saveAs" />
-    </button>
-    <button class="icon" title={t('editor.pin')} aria-label={t('editor.pin')} disabled={busy} onclick={() => onAction('pin')}>
-      <Icon name="pin" />
-    </button>
-    <button class="icon" title={t('editor.reveal')} aria-label={t('editor.reveal')} disabled={busy} onclick={() => onAction('reveal')}>
-      <Icon name="folder" />
-    </button>
-    <button class="icon" title={t('editor.delete')} aria-label={t('editor.delete')} disabled={busy} onclick={() => onAction('delete')}>
-      <Icon name="trash" />
-    </button>
-    <button class="icon ghost" title={t('editor.togglePanel')} aria-label={t('editor.togglePanel')} aria-pressed={panelOpen} onclick={onTogglePanel}>
-      <Icon name="panel" />
-    </button>
+    <span class="rule" aria-hidden="true"></span>
+    <IconButton icon="panel" label={t('editor.togglePanel')} pressed={panelOpen} soft align="end" onclick={onTogglePanel} />
   </div>
 </header>
 
 <style>
   .toolbar {
+    position: relative;
+    z-index: 10;
     grid-column: 1 / -1;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 12px;
+    justify-content: space-between;
+    gap: 8px;
+    min-block-size: 48px;
     padding-block: 6px;
     padding-inline: 8px;
     background: var(--surface);
     border-block-end: 1px solid var(--border);
+    transition: background-color 160ms ease;
   }
 
-  .group {
+  .tools,
+  .actions {
     display: flex;
     align-items: center;
     gap: 2px;
   }
 
-  .actions {
+  .rule {
+    inline-size: 1px;
+    block-size: 20px;
+    margin-inline: 6px;
+    background: var(--border);
+  }
+
+  .copy {
     gap: 6px;
-    margin-inline-start: auto;
+    min-block-size: 32px;
+    margin-inline-start: 4px;
+    padding-inline: 12px 8px;
+    border: none;
+    border-radius: 8px;
+    background: var(--accent);
+    color: var(--accent-text);
+    font-weight: 600;
+    box-shadow: 0 1px 2px rgb(0 0 0 / 0.2);
+  }
+
+  .copy:hover:not(:disabled) {
+    background: var(--accent);
+    filter: brightness(1.07);
+  }
+
+  .copy kbd {
+    padding-inline: 5px;
+    border-radius: 4px;
+    background: rgb(255 255 255 / 0.18);
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 500;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .toolbar {
+      transition: none;
+    }
   }
 </style>
