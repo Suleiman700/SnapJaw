@@ -906,6 +906,7 @@
       hasCrop={doc.crop !== null}
       {density}
       onStyle={setStyle}
+      onPickEffect={chooseEffect}
       onResetCrop={() => apply(setCrop(doc, null))}
       {colorCopied}
       onCopyColor={() => void copyColor()}

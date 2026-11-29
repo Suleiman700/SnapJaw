@@ -17,6 +17,7 @@
     hasCrop,
     density,
     onStyle,
+    onPickEffect,
     onResetCrop,
     colorCopied = false,
     onCopyColor,
@@ -28,6 +29,8 @@
     density: number;
     /** `live`: a slider is being dragged; the change is committed on release. */
     onStyle: (patch: Partial<Style>, live?: boolean) => void;
+    /** Switch the Effects tool's mode for the next area (deselects a selected blur). */
+    onPickEffect: (mode: EffectMode) => void;
     onResetCrop: () => void;
     /** The picked colour was just copied (shown on the colour button). */
     colorCopied?: boolean;
@@ -59,8 +62,14 @@
   const kind = $derived<string>(selected?.kind ?? tool);
   /** The effect being drawn or the selected effect's (`null`: not an effect). */
   const fx = $derived<EffectMode | null>(kind === 'blur' || kind === 'erase' || kind === 'erasetext' ? style.effect : null);
-  /** A selected blur area switches between blur and pixelate only. */
-  const modes = $derived<EffectMode[]>(selected ? (selected.kind === 'blur' ? ['blur', 'pixelate'] : []) : EFFECT_MODES);
+  /** All four modes are always offered; a selected blur area converts between blur and
+   *  pixelate, while Erase / Erase text switch the tool for the next area. */
+  const modes = $derived<EffectMode[]>(selected && selected.kind !== 'blur' ? [] : EFFECT_MODES);
+  function pick(m: EffectMode) {
+    if (selected?.kind === 'blur' && (m === 'blur' || m === 'pixelate')) onStyle({ effect: m });
+    else if (selected) onPickEffect(m);
+    else onStyle({ effect: m });
+  }
   const strength = $derived(fx === 'blur' ? style.blurRadius : style.pixelSize);
   const custom = $derived(!PALETTE.includes(style.color.toLowerCase()));
   // A filled shape has no stroke to size.
@@ -136,7 +145,7 @@
   {#if fx && modes.length > 0}
     <div class="section seg" role="radiogroup" aria-label={t('editor.style.effect')}>
       {#each modes as m (m)}
-        <button type="button" role="radio" aria-checked={fx === m} onclick={() => onStyle({ effect: m })}>
+        <button type="button" role="radio" aria-checked={fx === m} onclick={() => pick(m)}>
           {t(EFFECT_LABEL[m])}
         </button>
       {/each}
